@@ -1,0 +1,98 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: $(componentname.tolower)
+spec:
+  type: pubsub.rabbitmq
+  version: v1
+  metadata:
+  - name: connectionString
+    value: "amqps://machost:5671/"
+  - name: consumerID
+    value: $(solutionname)-$(name)
+  - name: durable
+    value: true
+  - name: deletedWhenUnused
+    value: false
+  - name: autoAck
+    value: false
+  - name: deliveryMode
+    value: 0
+  - name: requeueInFailure
+    value: false
+  - name: prefetchCount
+    value: 0
+  - name: reconnectWait
+    value: 0
+  - name: concurrencyMode
+    value: parallel
+  - name: publisherConfirm
+    value: true
+  - name: enableDeadLetter # Optional enable dead Letter or not
+    value: false
+  - name: maxLen # Optional max message count in a queue
+    value: 3000
+  - name: maxLenBytes # Optional maximum length in bytes of a queue.
+    value: 10485760
+  - name: exchangeKind
+    value: fanout
+  - name: saslExternal
+    value: true
+  - name: caCert
+    value: |
+      -----BEGIN CERTIFICATE-----
+      MIIC8DCCAdigAwIBAgIUUqdIDfHQ1/L38SdHtSrgi9QKIOQwDQYJKoZIhvcNAQEL
+      BQAwEzERMA8GA1UEAwwITXlUZXN0Q0EwHhcNMjQxMDA4MjEyOTU2WhcNMjUxMDA4
+      MjEyOTU2WjATMREwDwYDVQQDDAhNeVRlc3RDQTCCASIwDQYJKoZIhvcNAQEBBQAD
+      ggEPADCCAQoCggEBAMPNASvdD4Hw0MWXn2KEi7He/CsAzBDTC977rDG8TPl+4b2v
+      odUnMq02c2vg9/d4Uv47eqy5MGINBcv2yHC+B7vizaeVbPRt7MuzQDB6IPLx61Gp
+      gzPofhsmcwK5MvRrQNDGcKJDu2AXv8dBDuMx9VZklAV3TWr69uNAPMjr42VrS1hc
+      iXzy/pk4nDG/9tg+tvytwsgnvLppWther5YoF/fiZPhMts/7yQhKaJNsTerBe+Nv
+      DN9TKMLETE4zA12cti3mOeGd31Mpjyg5xtXuvemcLLsKItE0s5nvjCRSinx/WJ9P
+      yma2fsGdjI6Ij0CJSz/RK6HiI+cQMHLPvM5pn4kCAwEAAaM8MDowDAYDVR0TBAUw
+      AwEB/zALBgNVHQ8EBAMCAQYwHQYDVR0OBBYEFJKb1J/r7uXJCCiQ0pHYLgkUpqSI
+      MA0GCSqGSIb3DQEBCwUAA4IBAQBnCJk6IakN8zde1z6HIpz0rGNqPd57VV+QLo2r
+      AnZLSnAlAb4cwKHA3qkMH2gAyEpzi5L1uTtEQMzZSaYRNhNvJJA86WHfHxE1DDKi
+      If8TSlh+0QJvvYhBxsMIgJLQvGchPfVzmFyA48xdWMtlaGZJokd0O97dDhy/TqZu
+      xhF6lrKypYOwhSdmKqnfMOz0QffCMJIf3SsQAOsmZj3OTEQejCS1UebYZh78w/b8
+      8ASl4EqWv0HG0jSBof0Y/VoW6JrsF4aQ9hq4i7ZrIhlCNszMhgFyAh3W/0ykkPNa
+      1JJtvxcsL7WONbhcmNZL5jEXSoGk7iPsIdLBQQZfwmpDTi90
+      -----END CERTIFICATE-----
+  - name: clientCert
+    value: |
+      -----BEGIN CERTIFICATE-----
+      MIIDIDCCAgigAwIBAgIBAjANBgkqhkiG9w0BAQsFADATMREwDwYDVQQDDAhNeVRl
+      c3RDQTAeFw0yNDEwMDgyMTI5NTdaFw0yNTEwMDgyMTI5NTdaMCMxEDAOBgNVBAMM
+      B3N2Y2RlbW8xDzANBgNVBAoMBmNsaWVudDCCASIwDQYJKoZIhvcNAQEBBQADggEP
+      ADCCAQoCggEBAJA1Vgo85IWmCOvzv4CiXURkwEDsv4IviYbCoUAR6sonKgu5ogZg
+      hf1iGBqmMUc4Iv64/4FYUly5wYR+ngXsW5Kknjdu0YvXan3UVtu1+GhOMzM+RjH6
+      ooeCrwmr5y+ii1bm3lZUwFtdGD38v+PCQ3tmXcnPZRKLzpoc+Y9QUfwBwWwKNGOW
+      n7Epy7nm4D7HW6KcaFqvVirnFAoZhpt3laoW4wUDTNuY+63VFurMJXV8WzPATWRU
+      olck5vGo9YdhqEs1gj+RrxzZPrvL7i/aZkZ5lQdLFVTPXvZpJr+dsLziYmetvUCg
+      majoYCbloA5xc/iMav6CTKD6QfVSwTrhJGkCAwEAAaNvMG0wCQYDVR0TBAIwADAL
+      BgNVHQ8EBAMCBaAwEwYDVR0lBAwwCgYIKwYBBQUHAwIwHQYDVR0OBBYEFN9Qf2Jx
+      fUMHl0s3SksrIOnwvbOkMB8GA1UdIwQYMBaAFJKb1J/r7uXJCCiQ0pHYLgkUpqSI
+      MA0GCSqGSIb3DQEBCwUAA4IBAQApwJBuSBk0jv5CjEiPoy8Mb+dA8DiO4MoXjgTH
+      YNNiFIOp8H3Q3mFAW/X/9D9Vj5+O/bEI5tgvJtgkTAzEVhxDV2KVbLJVHy1PowIk
+      OIC7cc3sOTYv1xJDFvlr/rYm3yB6jD82xxvHDeVCPg3ncj0KVHSTNJ93Wa56dNDf
+      V7q8/BKg9HCRLS/asYaC8+Klv4ig1QHw7G3+VQMTHP60zb2E+X/+meXgz5X3W67D
+      bFCD8sK3aRioWwNsfkW9qf5ToAt4UODbmVuadNorr3K2IR7mP2CtWliUuNhv3Ngc
+      9bW48/JyBNxz1FGMHmdcIIX5L10uLqPNz2bVEcpXUEM5FNhh
+      -----END CERTIFICATE-----
+  - name: clientKey
+    value: 
+    secretKeyRef:
+      name: rabbitmq-client-key
+      key:  rabbitmq-client-key   
+  - name: clientName
+    value: $(solutionname)-$(servicename)
+  - name: heartBeat
+    value: 60s
+scopes:
+- $(solutionname.tolower)-$(servicename.tolower)
+auth:
+  secretStore: store-secrets
+arc4u:
+  - name: rabbitmq-client-key
+    value: "Decrypt:5Tlzc4Nhmin4eMY6CCwumYNYxOsYL15kaeniLQbhoX8fRnoApVjnBUlKfKsqdrpFpGBQqEicgdciknoIZIX8tYFGl18vVHrRFrlgAvE5EKEinTy4RJMml/jxLqhzqu2mFS1hO3UCzMIHRm3knibt7MBqTdYeiTOFNb0Dw/HxWNtKFgzQvQ3OvSCQtiZEMGNkfgilBPBOBBt35fJT7dyTi7ZkUJ7fTr0rVCwElWURaaVnsKUsdz73yDWHsXh/fCwfpsGbyxHxvL2Ve2nOSz1Jbo+bDd05N+YOnxeXkmj2ROIbrF85Efm5Brrj0NW8RFYxUmlLuCefpg156J21VEUqoA==.iY5dw58YzPjckn6auuStWx8+CCyrU19pWpIg3ZnPMnPGqOuEpsrvPEu2Nr2dKNKQKlS4ht4KsZ9/H0j8D4xWrF0iMMYXRcsF8HZy9/ZOL4nZK5j6YO0b3BV3CIWuoJdazoD7lTAsrImC4OFcLHVYdceS613cvSEOSpNLiuWVnAsuYzdohfZW0MprnK7AsfE8MYB4fMZG014dtQf//phI4NTNWqKc4AKTGS6xtma2tCAdNS5jm6jdfV+sWnCQWDijgqT/a1DQC9CDv63W4hzWsXdFnzwFcu/DG0jrMszsyjUbuzzCTVrvR7glED+yhFoFVHTTf/ytWP0LHCEtRE6Hng==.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"
+

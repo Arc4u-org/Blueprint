@@ -100,10 +100,23 @@ caching and build files. Blueprint combines it with its own code templates when 
 ### Using a template
 
 1. Choose the scenario, then the folder that matches your template version (`arc4u.2026.1 version` shows it).
-2. Copy that version folder to a **private** repository of your own.
-3. Follow the scenario's README to register the applications and replace the placeholders.
-4. Publish the pack to the template server for your company.
-5. Generate a solution, using the company and identity provider names from your `config.json`:
+2. Copy that version folder to a **private** repository of your own, with the rename scripts and `Deploy.txt` next to it.
+3. Rename the config model to your company. The name is part of the file names (`appsettings.Development.<Id>.json`),
+   of `config.json` (`Id`, `Company`) and of the deploy command (`-c <Id>`). The script changes all of them:
+
+   ```bash
+   ./rename-config.sh MyCompany
+   ```
+
+   ```powershell
+   ./Rename-Config.ps1 MyCompany
+   ```
+
+   Add `--dry-run` (bash) or `-WhatIf` (PowerShell) to see the changes first, and `--company` / `-Company` when the
+   namespace root differs from the config Id. The name may contain letters, digits and `_`, but no dot.
+4. Follow the scenario's README to register the applications and replace the placeholders.
+5. Publish the pack to the template server for your company.
+6. Generate a solution, using the company and identity provider names from your `config.json`:
 
 ```bash
 arc4u.2026.1 create -n Guidance -l ./Guidance --company MyCompany --sts EntraID -p 7184

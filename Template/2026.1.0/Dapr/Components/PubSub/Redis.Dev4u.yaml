@@ -1,0 +1,28 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: $(componentname.tolower)
+spec:
+  type: pubsub.redis
+  version: v1
+  metadata:
+    - name: sentinelMasterName
+      value: mymaster
+    - name: redisHost
+      value: localhost:16379
+    - name: failover
+      value: "true"
+    - name: sentinelPassword
+      value: titi
+    - name: redisPassword
+      value: titi
+    - name: consumerID
+      value: $(solutionname)-$(servicename)
+    - name: enableTLS
+      value: "false"
+    - name: maxLenApprox
+      value: "200"
+    - name: streamTTL
+      value: "10m"
+scopes:
+- $(solutionname.tolower)-$(servicename.tolower)

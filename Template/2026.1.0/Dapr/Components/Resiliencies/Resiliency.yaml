@@ -1,0 +1,38 @@
+apiVersion: dapr.io/v1alpha1
+kind: Resiliency
+metadata:
+  name: $(componentname.tolower)
+
+spec:
+  policies:
+    # timeouts are simple named durations.
+    timeouts:
+      general: 5s
+      important: 60s
+      largeResponse: 10s
+
+    # retries are named templates for retry configurations and are instantiated for life of the operation.
+    retries:
+      pubsubRetry:
+        policy: constant
+        duration: 5s
+        maxRetries: 10
+
+      retryForever:
+        policy: exponential
+        maxInterval: 15s
+        maxRetries: -1 # retry indefinitely
+
+    # circuit breakers are automatically instantiated per component and app instance.
+    # circuit breakers maintain counters that live as long as the Dapr sidecar is running. They are not persisted.
+    circuitBreakers:
+
+      pubsubCB:
+        maxRequests: 1
+        interval: 8s
+        timeout: 30s
+        trip: consecutiveFailures > 8
+
+  # targets are what named policies are applied to. Dapr supports 3 target types - apps, components and actors
+  targets:
+

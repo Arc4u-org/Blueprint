@@ -1,0 +1,28 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: $(componentname.tolower)
+spec:
+  type: pubsub.redis
+  version: v1
+  metadata:
+  - name: redisHost
+    value: localhost:6379
+  - name: redisPassword
+    value: ""
+  - name: redisDB
+    value: 0
+  - name: ttlInSeconds
+    value: 86400
+  - name: consumerID
+    value: $(servicename.tolower)
+  - name: enableTLS
+    value: "false"
+  - name: maxLenApprox
+    value: "100"
+scopes:
+- $(solutionname.tolower)-$(servicename.tolower)
+auth:
+  secretStore: secret-store
+
+

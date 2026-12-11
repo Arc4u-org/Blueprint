@@ -1,0 +1,14 @@
+apiVersion: dapr.io/v2alpha1
+kind: Subscription
+metadata:
+  name: $(componentname.tolower)
+spec:
+  topic: {topic name}
+  pubsubname: $(solutionname.tolower)-$(name.tolower)-pubsub
+  routes:
+    rules:
+      - match: event.type == "$(solutionname.tolower).{name of the service}.{Domain}.{action as a verb}"
+        path: /Dapr/{Domain}/{action as a verb}
+    deadLetterTopic: $(servicename.tolower).{domain}.deadletter
+scopes:
+- $(solutionname.tolower)-$(servicename.tolower)

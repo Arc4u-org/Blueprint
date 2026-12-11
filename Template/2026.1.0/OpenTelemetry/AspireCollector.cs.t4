@@ -1,0 +1,11 @@
+// Every project's OTLP export is redirected to the collector, which forwards to the dashboard and Seq.
+// The receiver is plain (no dev certificate) and the gRPC port is fixed so the Dapr sidecar, configured
+// from a static yaml file, can reach it on localhost:4317.
+#pragma warning disable S125 // Kept as an opt-in switch: uncomment to route telemetry through the collector.
+//builder.AddOpenTelemetryCollector("otelcollector", settings => settings.ForceNonSecureReceiver = true)
+//    .WithConfig("./otelcollector/config.yaml")
+//    .WithEndpoint("grpc", endpoint => endpoint.Port = 4317)
+//    // The collector runs in a container, so it reaches the Seq instance on the host through the host alias.
+//    .WithEnvironment("SEQ_ENDPOINT", "http://host.docker.internal:5341")
+//    .WithAppForwarding();
+#pragma warning restore S125

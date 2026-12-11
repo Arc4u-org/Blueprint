@@ -1,0 +1,20 @@
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: $(componentname.tolower)
+spec:
+  type: pubsub.kubemq
+  version: v1
+  metadata:
+    - name: address
+      value: "machost:50000"
+    - name: store
+      value: true
+    - name: group
+      value: $(solutionname)-$(servicename)
+    - name: clientID
+      value: $(solutionname)-$(servicename)
+scopes:
+- $(solutionname.tolower)-$(servicename.tolower)
+
+

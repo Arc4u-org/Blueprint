@@ -1,0 +1,1 @@
+﻿arc4u.licmanager push from root-folder /Template/2026.1.0 to relative-folder / --version 2026.1.0 --product-id 63c5ce4a-528c-4983-be0a-e45f89c7b4d7  --recursive --server https://guidancelic.arc4u.net -c Dev4u

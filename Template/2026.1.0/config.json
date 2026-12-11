@@ -1,0 +1,122 @@
+{
+  "Configs": [
+    {
+      "Id": "Dev4u",
+      "Company": "Dev4u",
+      "Database": {
+        "SqlServers": [
+          {
+            "Server": "SqlServer1",
+            "ConnectionString": "Server=localhost,1433;User ID=sa;Password=P@ssw0rd!;Encrypt=False;TrustServerCertificate=True;MultipleActiveResultSets=True;"
+          }
+        ],
+        "MongoDBs": [
+          {
+            "Server": "MongoDB1",
+            "ConnectionString": "mongodb://localhost:27018/"
+          }
+        ],
+        "PostgreSqlServers": [
+          {
+            "Server": "PostgreSqlServer1",
+            "ConnectionString": "Host=localhost;Port=5432;Username=sa;Password=P@ssw0rd!;"
+          }
+        ]
+      },
+      "Environments": [
+        "Development",
+        "Staging",
+        "Production"
+      ],
+      "Hosts": {
+        "Development": {
+          "Host": "localhost",
+          "KestrelModel": "Development"
+        },
+        "Staging": {
+          "Host": "$(solutionname.tolower).acc.arc4u.net",
+          "KestrelModel": "IIS"
+        },
+        "Production": {
+          "Host": "$(solutionname.tolower).prod.arc4u.net",
+          "KestrelModel": "IIS"
+        }
+      },
+      "OAuth2": {
+        "Sts": [
+          "AzureAD"
+        ],
+        "FrontEnd": {
+          "AzureAD": {
+            "Dependencies": {
+              "Blazor": [
+              ],
+              "Wpf": [
+              ]
+            }
+          }
+        },
+        "Backend": {
+          "AzureAD": {
+            "GenerateOAuthFillerClass": true,
+            "Dependencies": {
+              "Gtw": [
+                "Arc4u.OAuth2.TokenProviders.OidcTokenProvider, Arc4u.OAuth2.AspNetCore.Authentication",
+                "Arc4u.OAuth2.TokenProviders.BootstrapContextTokenProvider, Arc4u.OAuth2.AspNetCore.Authentication",
+                "Arc4u.OAuth2.TokenProviders.RefreshTokenProvider, Arc4u.OAuth2.AspNetCore.Authentication",
+                "Arc4u.OAuth2.TokenProviders.AzureADOboTokenProvider, Arc4u.OAuth2.AspNetCore.Authentication"
+              ],
+              "Core": [
+                "Arc4u.OAuth2.TokenProviders.BootstrapContextTokenProvider, Arc4u.OAuth2.AspNetCore.Authentication"
+              ],
+              "Obo": [
+                "Arc4u.OAuth2.TokenProviders.AzureADOboTokenProvider, Arc4u.OAuth2.AspNetCore.Authentication"
+              ]
+            },
+            "ClientTokens": {
+              "Development": {
+                "Service": {
+                  "Scenario": "ClientCredentials",
+                  "Scopes": [
+                    "https://$(solutionname.tolower).development.host/.default"
+                  ],
+                  "Settings": {
+                    "ClientId": "Copy the ClientId for Development",
+                    "ClientSecret": "Copy the ClientSecret for Development",
+                    "resource": "https://$(solutionname.tolower).development.host"
+                  }
+                }
+              },
+              "Staging": {
+                "Service": {
+                  "Scenario": "ClientCredentials",
+                  "Scopes": [
+                    "https://$(solutionname.tolower).staging.host/.default"
+                  ],
+                  "Settings": {
+                    "ClientId": "Copy the ClientId for Staging",
+                    "ClientSecret": "Copy the ClientSecret for Staging",
+                    "resource": "https://$(solutionname.tolower).staging.host"
+                  }
+                }
+              },
+              "Production": {
+                "Service": {
+                  "Scenario": "ClientCredentials",
+                  "Scopes": [
+                    "https://$(solutionname.tolower).production.host/.default"
+                  ],
+                  "Settings": {
+                    "ClientId": "Copy the ClientId for Production",
+                    "ClientSecret": "Copy the ClientSecret for Production",
+                    "resource": "https://$(solutionname.tolower).production.host"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

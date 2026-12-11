@@ -1,0 +1,8 @@
+{
+    "Csp": {
+    "ConnectSrc": "https://$(hostname):*,ws://$(hostname):*,http://$(hostname):*,https://login.microsoftonline.com",
+    "DefaultSrc": "https://$(hostname):*/favicon.ico",
+    "FontSrc": "https://fonts.gstatic.com",
+    "ImgSrc": "https://avatars3.githubusercontent.com/u/25212406"
+  }
+}

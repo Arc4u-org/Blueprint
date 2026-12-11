@@ -1,0 +1,23 @@
+name: $(projectname)
+version: 1.0.0
+description: APM project for $(projectname)
+author: Arc4u
+# Which agent platforms to deploy to.
+# Resolution order: --target flag > this field > auto-detect from filesystem.
+# Accepted values: agent-skills, antigravity, claude, codex, copilot, cursor, gemini, grok-build, hermes, kiro, opencode, vscode, windsurf
+targets:
+- claude
+dependencies:
+  apm:
+    - JanDeDobbeleer/agentic/skills/context-authoring#92c98248ee5b0763daa4ce54f85488289fbb0940
+    - anthropics/skills/skills/skill-creator#33375500bcea98d610eb30ce10ac4e59b89c390d
+    - Arc4u-org/Arc4u.Blueprint.Cli/skills/grpc-service#e50e6047f95fb536f5e76d5dac9664a208b61993
+    - Arc4u-org/Arc4u.Blueprint.Cli/skills/domain-model#e50e6047f95fb536f5e76d5dac9664a208b61993
+    - Arc4u-org/Arc4u.Blueprint.Cli/skills/efcore-persistence#e50e6047f95fb536f5e76d5dac9664a208b61993
+    - Arc4u-org/Arc4u.Blueprint.Cli/skills/use-case#e50e6047f95fb536f5e76d5dac9664a208b61993
+    - Arc4u-org/Arc4u.Blueprint.Cli/skills/usecase-naming#e50e6047f95fb536f5e76d5dac9664a208b61993
+    - Arc4u-org/Arc4u.Blueprint.Cli/skills/result-extensions#e50e6047f95fb536f5e76d5dac9664a208b61993
+    - diagrid-labs/dapr-skills
+  mcp: []
+includes: auto
+scripts: {}

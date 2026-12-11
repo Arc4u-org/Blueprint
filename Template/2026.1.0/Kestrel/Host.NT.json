@@ -1,0 +1,17 @@
+{
+  "Kestrel": {
+    "Endpoints": {
+      "Https": {
+        "Url": "https://*:$(httpport)",
+        "Protocols": "Http1AndHttp2AndHttp3",
+        "Scheme": "https",
+        "Certificate": {
+          "Subject": "## Fill with the subject name of the certificate",
+          "Store": "My",
+          "Location": "LocalMachine",
+          "AllowInvalid": false
+        }
+      }
+    }
+  }
+}

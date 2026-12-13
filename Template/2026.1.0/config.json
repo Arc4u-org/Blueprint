@@ -78,12 +78,12 @@
                 "Service": {
                   "Scenario": "ClientCredentials",
                   "Scopes": [
-                    "https://$(solutionname.tolower).development.host/.default"
+                    "api://<your-development-api-app-id>/.default"
                   ],
                   "Settings": {
                     "ClientId": "Copy the ClientId for Development",
                     "ClientSecret": "Copy the ClientSecret for Development",
-                    "resource": "https://$(solutionname.tolower).development.host"
+                    "resource": "api://<your-development-api-app-id>"
                   }
                 }
               },
@@ -91,12 +91,12 @@
                 "Service": {
                   "Scenario": "ClientCredentials",
                   "Scopes": [
-                    "https://$(solutionname.tolower).staging.host/.default"
+                    "api://<your-staging-api-app-id>/.default"
                   ],
                   "Settings": {
                     "ClientId": "Copy the ClientId for Staging",
                     "ClientSecret": "Copy the ClientSecret for Staging",
-                    "resource": "https://$(solutionname.tolower).staging.host"
+                    "resource": "api://<your-staging-api-app-id>"
                   }
                 }
               },
@@ -104,12 +104,12 @@
                 "Service": {
                   "Scenario": "ClientCredentials",
                   "Scopes": [
-                    "https://$(solutionname.tolower).production.host/.default"
+                    "api://<your-production-api-app-id>/.default"
                   ],
                   "Settings": {
                     "ClientId": "Copy the ClientId for Production",
                     "ClientSecret": "Copy the ClientSecret for Production",
-                    "resource": "https://$(solutionname.tolower).production.host"
+                    "resource": "api://<your-production-api-app-id>"
                   }
                 }
               }

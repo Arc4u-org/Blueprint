@@ -114,13 +114,71 @@ caching and build files. Blueprint combines it with its own code templates when 
 
    Add `--dry-run` (bash) or `-WhatIf` (PowerShell) to see the changes first, and `--company` / `-Company` when the
    namespace root differs from the config Id. The name may contain letters, digits and `_`, but no dot.
-4. Follow the scenario's README to register the applications and replace the placeholders.
+4. Replace the placeholders, following the scenario's README.
 5. Publish the pack to the template server for your company.
 6. Generate a solution, using the company and identity provider names from your `config.json`:
 
-```bash
-arc4u.2026.1 create -n Guidance -l ./Guidance --company MyCompany --sts EntraID -p 7184
-```
+   ```bash
+   arc4u.2026.1 create -n Guidance -l ./Guidance --company MyCompany --sts AzureAD -p 7184
+   ```
+
+7. Register the applications in your identity provider. For Entra ID, two scripts next to the packs create, per
+   environment, the same registrations, with the [Azure CLI](https://learn.microsoft.com/cli/azure/) sign-in:
+
+   | Registration | Role | Settings it feeds |
+   |---|---|---|
+   | `<Solution> API (<Env>)` | The audience of the Gtw and of every service behind it: identifier URI `api://<app id of the API>`, delegated scope `user_impersonation`, app role `Service.Access`, v1 tokens. | `OAuth2.Settings` (Gtw and services) |
+   | `<Solution> Gtw (<Env>)` | OpenID Connect web client of the gateway: `/signin-oidc` redirect, client secret, pre-authorized on the API scope. | `OpenId.Settings` (Gtw only) |
+   | `<Solution> Service client (<Env>)` | OAuth2 client-credentials caller, granted `Service.Access`. Skip it with `--skip-service-client` / `-SkipServiceClient`. | `ClientTokens.Service` (services) |
+
+   The services behind the Gtw get no registration of their own: they only validate OAuth2 bearer tokens for the API.
+   Both scripts can run again: they find the apps by unique name, leave the API with only its current identifier URI
+   (an older one is removed), and add a client secret only to a new app, or on request. The secrets are printed
+   once: encrypt them for the settings (`Decrypt:<value>`) and never commit them.
+
+   **On a generated solution**, run `Register-EntraId.cs`, a .NET file-based app (.NET 10 or later). It reads the
+   solution's hosts and writes the Entra ID values into their `appsettings.<Env>.json`:
+
+   - The Gtw is the host whose `Authentication` section has `OpenId.Settings` (OpenID Connect and OAuth2). The script
+     sets `DefaultAuthority`, `OAuth2.Settings`, `ClaimsIdentifier`, `OpenId.Settings` (client id, scopes,
+     audiences, `TokenEndpoint.resource`), and points the old identity provider in `Csp` to Entra ID.
+   - Every other host with an `Authentication` section is an OAuth2-only service, such as Contract. The script sets
+     `DefaultAuthority`, `OAuth2.Settings`, `ClaimsIdentifier` and, when it is there, `ClientTokens.Service` (client
+     id, `/.default` scope, resource).
+
+   ```bash
+   az login --allow-no-subscriptions
+   dotnet run Register-EntraId.cs -- --solution-path ./Guidance --what-if   # see what would be created and changed
+   dotnet run Register-EntraId.cs -- --solution-path ./Guidance
+   ```
+
+   By default it handles every environment that has an `appsettings.<Env>.json`. Pass `-e` (`--environment`) to
+   choose: `-e Development` registers the Development apps and updates only the `appsettings.Development.json`
+   files; repeat it, or separate the names with commas (`-e Staging,Production`), for more.
+
+   It takes the Gtw URL from `launchSettings.json` for Development and from `HealthChecksUI` for the other
+   environments; pass `--gtw-url Staging=https://...` to set it. The new secrets are only printed, unless you add
+   `--write-secrets`. The identifier URI of the API is `api://<app id of the API>` by default: unique, and accepted
+   by every tenant, even one that only allows verified domains. Choose another one with `--identifier-uri-format`
+   (`"api://{tenantId}/{solution}.{environment}"`, `"https://<verified domain>/{solution}/{environment}"`, ...). The
+   audiences and scopes in the settings follow it. In the pack, `<your-api-app-id>` (`<your-<env>-api-app-id>` in
+   `config.json`) marks where the app id of the API goes; `Register-EntraId.cs` writes it; with the PowerShell
+   script, you copy it from its report.
+   A deleted app stays 30 days in the recycle bin and keeps its unique name: the script stops and tells you which one;
+   add `--restore-deleted` to restore it, or delete it permanently in the Entra admin center
+   (App registrations > Deleted applications). `dotnet run Register-EntraId.cs -- --help` lists every option.
+
+   **Before a solution is generated**, `Register-EntraId.ps1` (PowerShell 7 or Windows PowerShell 5.1) registers the
+   apps from the pack's `config.json` (environments and hosts). It changes no file: it prints the values to copy into
+   the settings (`$(oauth2_audiences)`, `$(openid_authority)`, the client ids, ...).
+
+   ```powershell
+   az login --allow-no-subscriptions
+   ./Register-EntraId.ps1 -Solution Guidance -WhatIf    # see what would be created
+   ./Register-EntraId.ps1 -Solution Guidance
+   ```
+
+   `Get-Help ./Register-EntraId.ps1 -Full` lists every option.
 
 ### Conventions
 

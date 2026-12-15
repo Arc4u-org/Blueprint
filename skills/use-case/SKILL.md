@@ -1,8 +1,6 @@
 ---
 name: use-case
-description: Implement a business need as a use case in a backend's UseCases project (BE/<Svc>/<Solution>.<Svc>.UseCases) — an [Export, Scoped] class whose one method parses the raw input into value objects, orchestrates the domain root and its ports, and returns a FluentResults Result<T>, composed with the Arc4u.Results chain (Then / ThenAsync for the next step, Ensure, EnsureNotNull, Compensate, Recover, Match, and OnSuccess* / OnFailed / LogIfFailed for actions that cannot fail), with ValidationError and ProblemDetailError chosen so the client gets the right HTTP / gRPC status. Use this whenever the user wants to add, write, change or test a use case, implement a business rule, feature, command, query or workflow in the UseCases project, orchestrate calls to the domain and its persistence ports, chain or combine Result / Task<Result> values, or decide which error a business failure returns (not found, conflict, forbidden, invalid input), even if they never say "use case" or "Arc4u.Results".
-metadata:
-  guidance-since: "2026.1"
+description: Implement a business need as a use case in a backend's UseCases project (BE/<Svc>/<Solution>.<Svc>.UseCases) the way this solution does it — an [Export, Scoped] class whose one method parses the raw input into value objects, orchestrates the domain root and its ports, and returns a FluentResults Result<T>, composed with the Arc4u.Results chain (Then / ThenAsync for the next step, Check, EnsureNotNull, Compensate, Recover, Match, and OnSuccess / OnSuccessNotNull / OnSuccessNull / OnFailed / LogIfFailed for actions that cannot fail) and FluentResults Map / Merge / Try, with ValidationError and ProblemDetailError chosen so the client gets the right HTTP / gRPC status. Use this whenever the user wants to add, write, change or test a use case, implement a business rule, feature, command, query or workflow in the UseCases project, orchestrate calls to the domain and its persistence ports, chain or combine Result / Task<Result> values, or decide which error a business failure returns (not found, conflict, forbidden, invalid input), even if they never say "use case" or "Arc4u.Results".
 ---
 
 # Implementing a business need as a use case
@@ -14,7 +12,7 @@ A use case is the **only place where a business need is orchestrated**. The tran
 | 1 | The use case | `BE/<Svc>/<Solution>.<Svc>.UseCases/<Concept>s/<Verb><Concept>.cs` |
 | 2 | Its tests | `BE/<Svc>/Tests/<Solution>.<Svc>.UseCases.Tests/<Verb><Concept>Tests.cs` |
 
-The reference is `Environment/GetEnvironmentInfo.cs` and its `GetEnvironmentInfoTests.cs`. The domain it orchestrates follows the `domain-model` skill (Contract: `ContractName.Parse`, `Contract.Create`, `IContractPersistence`). If the solution has no Contract concept, take those shapes from the `domain-model` and `efcore-persistence` skills. If anything here disagrees with that code, follow the code and tell the user.
+The reference is `Environment/GetEnvironmentInfo.cs` and its `GetEnvironmentInfoTests.cs`. The domain it orchestrates follows the `domain-model` skill (Contract: `ContractName.Parse`, `Contract.Create`, `IContractPersistence`). If anything here disagrees with that code, follow the code and tell the user.
 
 ## Resolve the names first
 
@@ -72,15 +70,15 @@ public sealed class <Verb><Concept>(I<Concept>Persistence persistence)
 
 The chain reads like the business need only when each call does the job it is made for. Arc4u.Results provides two families, and the difference between them is the whole point:
 
-- **Steps** (`Then`, `Ensure`, `EnsureNotNull`, `Compensate`, `Recover`) **take a result and produce a new one.** A step that fails stops the chain, and its errors reach the caller.
+- **Steps** (`Then`, `Check`, `EnsureNotNull`, `Compensate`, `Recover`) **take a result and produce a new one.** A step that fails stops the chain, and its errors reach the caller.
 - **Actions** (`OnSuccess*`, `OnFailed`, `LogIfFailed`) **run code that cannot fail and return the result they received, unchanged.** Logging, publishing a notification, filling a cache, setting a variable.
 
-The steps, `Match` and the compile-time checks below come with a recent Arc4u.Results 9.0 preview (see its CHANGELOG). If `Then` does not resolve, the solution references an older package: tell the user, and in the meantime write `Bind` (with `using FluentResults.Extensions;`) for `Then` / `ThenAsync`, and `Bind(v => v.Method().ToResult(v))` for `Ensure` (named `Check` in some earlier previews). Every overload and its exact behaviour is in the `result-extensions` skill.
+The steps, `Match` and the compile-time checks below come with a recent Arc4u.Results 9.0 preview (see its CHANGELOG). If `Then` does not resolve, the solution references an older package: tell the user, and in the meantime write `Bind` (with `using FluentResults.Extensions;`) for `Then` / `ThenAsync`, and `Bind(v => v.Method().ToResult(v))` for `Check`.
 
 | Need | Use | From |
 |---|---|---|
 | Next step that can fail, depends on the previous value; the chain continues with **its** result (and its value, which can be of another type) | `Then(v => …)` when the step returns a `Result`; `ThenAsync(v => …)` when it returns a `Task<Result>` | Arc4u.Results |
-| Step that can fail but whose own result carries no value (a business method on the root): **keep** the current value | `Ensure(v => v.DoSomething(…))` / `EnsureAsync(…)` | Arc4u.Results |
+| Step that can fail but whose own result carries no value (a business method on the root): **keep** the current value | `Check(v => v.DoSomething(…))` / `CheckAsync(…)` | Arc4u.Results |
 | A successful result whose value is `null` must be a failure (not found) | `EnsureNotNull(() => error)` | Arc4u.Results |
 | After a failure, run a clean-up that can itself fail; the result stays failed, with the clean-up errors added | `Compensate(errors => …)` / `CompensateAsync(…)` | Arc4u.Results |
 | After a failure, replace it with a fallback (cache, default); when the fallback fails too, both errors are kept | `Recover(errors => …)` / `RecoverAsync(…)` | Arc4u.Results |
@@ -97,10 +95,10 @@ The steps, `Match` and the compile-time checks below come with a recent Arc4u.Re
 
 Rules that follow from how they are implemented:
 
-- **An action never changes the result, and the compiler enforces it.** Passing a callback that returns a result to `OnSuccess*` / `OnFailed` (or to their `…Async` twins, when the task produces a result) is a compile error (`CS0619`, "the result of the callback, and its errors, would be discarded"). The message names the step to use instead: `Then`, `Ensure`, `Compensate` or `Recover`. To discard a result on purpose, write a statement lambda: `x => { Step(x); }`.
-- **A step short-circuits**: once a step fails, the following `Then` / `Ensure` / `Map` lambdas are skipped and the errors flow to the end. Write the steps in business order and let the chain carry the failure; don't test `IsFailed` after each step.
+- **An action never changes the result, and the compiler enforces it.** Passing a callback that returns a result to `OnSuccess*` / `OnFailed` (or to their `…Async` twins, when the task produces a result) is a compile error (`CS0619`, "the result of the callback, and its errors, would be discarded"). The message names the step to use instead: `Then`, `Check`, `Compensate` or `Recover`. To discard a result on purpose, write a statement lambda: `x => { Step(x); }`.
+- **A step short-circuits**: once a step fails, the following `Then` / `Check` / `Map` lambdas are skipped and the errors flow to the end. Write the steps in business order and let the chain carry the failure; don't test `IsFailed` after each step.
 - **Every step keeps the reasons of the previous ones.** The final result carries the successes and errors of every step that ran, in order, so nothing a step reported is lost.
-- **`Then` or `ThenAsync` is decided by what the callback returns**, not by the receiver. `Then` also works on a `Task<Result<T>>` (it awaits it first); a callback returning `Task<Result>` needs `ThenAsync` (`Then(t => repo.UpdateAsync(t))` does not compile). The same goes for `Ensure` / `EnsureAsync`, `Compensate` / `CompensateAsync`, `Recover` / `RecoverAsync`, `Match` / `MatchAsync`.
+- **`Then` or `ThenAsync` is decided by what the callback returns**, not by the receiver. `Then` also works on a `Task<Result<T>>` (it awaits it first); a callback returning `Task<Result>` needs `ThenAsync` (`Then(t => repo.UpdateAsync(t))` does not compile). The same goes for `Check` / `CheckAsync`, `Compensate` / `CompensateAsync`, `Recover` / `RecoverAsync`, `Match` / `MatchAsync`.
 - **Sync name ⇒ sync callback.** `OnSuccess(async x => …)` does not compile either (it would run as `async void`). Use `OnSuccessAsync` / `OnSuccessNotNullAsync` / `OnFailedAsync` and await the chain. Every `…Async` method takes a callback returning a `Task`: adapt a `ValueTask` with `.AsTask()` or `async x => await …`.
 - **`await` the whole chain once, with `.ConfigureAwait(false)` at the end** (the analyzers require it). Chaining on `Task<Result<T>>` works without intermediate awaits.
 - **`result.Value` throws on a failed result.** Read `ValueOrDefault`, or only read the value inside the callbacks of the chain.
@@ -165,7 +163,7 @@ public async Task<Result<ContractEntity>> ChangeContractLicenseAsync(Guid id, in
     // …guard as above, then:
 
     return await persistence.GetByIdAsync(contractId, cancellationToken)
-        .Ensure(contract => contract.ChangeLicense(newLicense))             // the root's Result; the contract is kept
+        .Check(contract => contract.ChangeLicense(newLicense))              // the root's Result; the contract is kept
         .ThenAsync(contract => persistence.UpdateAsync(contract, cancellationToken))
         .LogIfFailed()
         .ConfigureAwait(false);
@@ -173,13 +171,13 @@ public async Task<Result<ContractEntity>> ChangeContractLicenseAsync(Guid id, in
 ```
 
 - The state change is **a method on the root that returns `Result`**; the use case only sequences load → change → save. If you find yourself writing an `if` about the concept's own state in the use case, that rule belongs in the root.
-- `Ensure` runs the root's method and keeps the contract for `UpdateAsync` when it succeeds; when it fails, its errors end the chain. `Then(contract => contract.ChangeLicense(newLicense))` would continue with a plain `Result` and lose the contract.
+- `Check` runs the root's method and keeps the contract for `UpdateAsync` when it succeeds; when it fails, its errors end the chain. `Then(contract => contract.ChangeLicense(newLicense))` would continue with a plain `Result` and lose the contract.
 - When the port returns `Result<ContractEntity?>` with `Ok(null)` for "not found", add the 404 right after the load:
 
   ```csharp
   return await persistence.GetByIdAsync(contractId, cancellationToken)
       .EnsureNotNull(() => ProblemDetailError.Create($"No contract with the id {id}.").WithStatusCode(404))   // Not Found
-      .Ensure(contract => contract.ChangeLicense(newLicense))
+      .Check(contract => contract.ChangeLicense(newLicense))
       .ThenAsync(contract => persistence.UpdateAsync(contract, cancellationToken))
       .LogIfFailed()
       .ConfigureAwait(false);
@@ -227,7 +225,7 @@ return await ContractEntity.Create(name, license)
     .ConfigureAwait(false);
 ```
 
-The action runs only after a successful save and leaves the result untouched; `PublishAsync` returns a plain `Task`. When the call can fail and its failure must fail the use case, it returns a `Result` and is a step: `EnsureAsync(contract => publisher.PublishAsync(…))` keeps the contract as the value of the use case. Writing it in `OnSuccessNotNullAsync` does not compile, because its errors would be discarded.
+The action runs only after a successful save and leaves the result untouched; `PublishAsync` returns a plain `Task`. When the call can fail and its failure must fail the use case, it returns a `Result` and is a step: `CheckAsync(contract => publisher.PublishAsync(…))` keeps the contract as the value of the use case. Writing it in `OnSuccessNotNullAsync` does not compile, because its errors would be discarded.
 
 ### After a failure: clean up or fall back
 
@@ -290,7 +288,7 @@ dotnet test BE/<Svc>/Tests/<Solution>.<Svc>.UseCases.Tests
 1. The class is `[Export, Scoped] public sealed`, in `<Company>.<Solution>.<Svc>.UseCases`, and depends only on ports.
 2. One public `…Async` method returning `Task<Result<T>>` / `Task<Result>`, with a `CancellationToken` passed to every port call.
 3. Every input goes through a value object `Parse` / `ParseOptional`; independent inputs are combined with `Result.Merge`; no `From` / `FromStored` outside the adapter.
-4. Dependent steps are `Then` / `ThenAsync` (or `Map`); a business method of the root is chained with `Ensure`; "not found" from `Ok(null)` is `EnsureNotNull`; `OnSuccess*` / `OnFailed*` only run actions that cannot fail; `ThenAsync`, `EnsureAsync`… for a callback returning a `Task`, and no `async` lambda on a non-`Async` method.
+4. Dependent steps are `Then` / `ThenAsync` (or `Map`); a business method of the root is chained with `Check`; "not found" from `Ok(null)` is `EnsureNotNull`; `OnSuccess*` / `OnFailed*` only run actions that cannot fail; `ThenAsync`, `CheckAsync`… for a callback returning a `Task`, and no `async` lambda on a non-`Async` method.
 5. Each failure has the error type that gives the right status (table in step 3); no business `throw`, no broad `try/catch`, no plain `Result.Fail` where a 404/409/412 was meant.
 6. `LogIfFailed()` once per path, `.ConfigureAwait(false)` on the awaited chain.
 7. Tests cover success, each validation failure (with the port never called), and each port failure.

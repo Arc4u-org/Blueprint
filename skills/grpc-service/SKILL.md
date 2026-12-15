@@ -1,8 +1,6 @@
 ---
 name: grpc-service
 description: Add a new gRPC service (or a new rpc on an existing one) to a backend end to end, on the FrontendApi (GUI-facing, unversioned) or the ServiceApi (service-to-service, versioned v1) — the .proto contract next to its business concept, the C# service implementation and its mapper, the use case and its tests, the MapGrpcService registration in the Host Program.cs, and the YARP route in the gateway's reverseproxy.json. Use this whenever the user wants to expose something over gRPC, add a proto, create a frontend or service api over gRPC, add an rpc/method to a service, or wire a gRPC endpoint through the gateway (Gtw), even if they only mention one of those pieces — the pieces only work together.
-metadata:
-  guidance-since: "2026.1"
 ---
 
 # Adding a gRPC service to a backend
@@ -13,8 +11,8 @@ A gRPC endpoint in this solution is four pieces that must agree with each other.
 |---|---|---|
 | 1 | Contract | `BE/<Svc>/<Solution>.<Svc>.<Api>/<Feature>/<Feature>.proto` |
 | 2 | Implementation + mapper | `BE/<Svc>/<Solution>.<Svc>.<Api>/<Feature>/<Feature>Service.cs` and `<Feature>Mapping.cs` |
-| 3 | Registration | `BE/<Svc>/Hosting/<Solution>.<Svc>.Host/Program.cs` (the gateway's: `BE/Gtw/<Solution>.Gtw.Host/Program.cs`) |
-| 4 | Gateway route | `BE/Gtw/<Solution>.Gtw.Host/Configs/reverseproxy.json` |
+| 3 | Registration | `BE/<Svc>/Hosting/<Solution>.<Svc>.Host/Program.cs` (the gateway's: `BE/Gtw/Hosting/<Solution>.Gtw.Host/Program.cs`) |
+| 4 | Gateway route | `BE/Gtw/Hosting/<Solution>.Gtw.Host/Configs/reverseproxy.json` |
 
 Everything about one business concept lives in its `<Feature>/` folder: the proto, the gRPC service, the mapper, and (on the FrontendApi) the minimal-API endpoints. There is no separate `Protos/` folder.
 
@@ -259,7 +257,7 @@ Add a `using <Company>.<Solution>.<Svc>.<Api>;` if it is not already there. `Add
 
 ## 4. Route it through the gateway
 
-Add one route per gRPC *service* (not per rpc) to `BE/Gtw/<Solution>.Gtw.Host/Configs/reverseproxy.json`, next to the existing gRPC routes:
+Add one route per gRPC *service* (not per rpc) to `BE/Gtw/Hosting/<Solution>.Gtw.Host/Configs/reverseproxy.json`, next to the existing gRPC routes:
 
 ```json
       "<svc>/gRPC/frontend/<feature-lowercase>": {
@@ -277,7 +275,7 @@ For the ServiceApi the key is `<svc>/gRPC/service/<feature-lowercase>` and the p
 - **No `Transforms`.** gRPC clients call `/<package>.<Service>/<Method>` and the backend expects that exact path, unlike the REST routes which strip the `/<svc>` prefix.
 - **`AuthorizationPolicy`** is the name of the same `Access` enum member as the `[Authorize]` policy on the service, so unauthorized calls are rejected at the gateway before reaching the backend.
 - Routes live in `reverseproxy.json`; the per-environment `reverseproxy.<Env>.json` files only define clusters (addresses, HTTP/2 settings). The `<svc>` cluster already exists for known services. Only for a brand new backend do you add a cluster to each `reverseproxy.<Env>.json`, copying the `core` one (HTTP version `2.0` is required for gRPC).
-- **When the gateway itself hosts the service** (`<Svc>` is `Gtw`, e.g. a gRPC service on `Guidance.Gtw.FrontendApi`), there is no route: the gateway serves it directly. Register it in `BE/Gtw/<Solution>.Gtw.Host/Program.cs` instead (step 3) and skip this step.
+- **When the gateway itself hosts the service** (`<Svc>` is `Gtw`, e.g. a gRPC service on `Guidance.Gtw.FrontendApi`), there is no route: the gateway serves it directly. Register it in `BE/Gtw/Hosting/<Solution>.Gtw.Host/Program.cs` instead (step 3) and skip this step.
 - While here, check that existing gRPC routes still match their proto `package`; a stale path (for example a `…service.v1…` route for a proto that now lives in the FrontendApi) means those calls 404 at the gateway. Report any mismatch to the user.
 
 ## Final check
@@ -297,7 +295,7 @@ Then build the Host (it references the API project), the SDK, and the gateway, a
 ```bash
 dotnet build BE/<Svc>/Hosting/<Solution>.<Svc>.Host
 dotnet build BE/<Svc>/Sdks/<Solution>.<Svc>.<Api>.Sdk
-dotnet build BE/Gtw/<Solution>.Gtw.Host
+dotnet build BE/Gtw/Hosting/<Solution>.Gtw.Host
 dotnet test BE/<Svc>/Tests/<Solution>.<Svc>.UseCases.Tests
 ```
 

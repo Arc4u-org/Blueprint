@@ -34,11 +34,11 @@
           "KestrelModel": "Development"
         },
         "Staging": {
-          "Host": "$(solutionname.tolower).acc.arc4u.net",
+          "Host": "$(solutionname.tolower).acc.dev4u.net",
           "KestrelModel": "IIS"
         },
         "Production": {
-          "Host": "$(solutionname.tolower).prod.arc4u.net",
+          "Host": "$(solutionname.tolower).prod.dev4u.net",
           "KestrelModel": "IIS"
         }
       },

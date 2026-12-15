@@ -3,7 +3,7 @@
     "EndPoints": {
       "Https": {
         "Url": "https://*:8443",
-        "Protocols": "Http2",
+        "Protocols": "Http3",
         "Certificate": {
           "Path": "/app/https/tls.crt",
           "KeyPath": "/app/https/tls.key",

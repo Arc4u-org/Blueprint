@@ -19,8 +19,9 @@
 //
 //   <Solution> API (<Env>)             The resource every token is issued for. Identifier URI
 //                                      api://<app id of the API>, delegated scope user_impersonation,
-//                                      application role Service.Access, v1 access tokens (aud = identifier URI,
-//                                      issuer of https://login.microsoftonline.com/<tenant>).
+//                                      application role Service.Access, v2 access tokens (aud = app id of the API,
+//                                      issuer https://login.microsoftonline.com/<tenant>/v2.0, the issuer of the
+//                                      metadata address https://login.microsoftonline.com/<tenant>/v2.0).
 //   <Solution> Gtw (<Env>)             The OpenID Connect web client of the gateway: /signin-oidc and
 //                                      /signout-callback-oidc redirects, openid profile offline_access User.Read and
 //                                      the API scope (pre-authorized), a client secret.
@@ -383,7 +384,7 @@ sealed class Registrar(Options o)
         }
 
         var authority = $"https://login.microsoftonline.com/{tenantId}";
-        return new Result(env, tenantId, authority, $"{authority}/.well-known/openid-configuration", identifierUri,
+        return new Result(env, tenantId, authority, $"{authority}/v2.0", identifierUri, apiAppId,
             $"{identifierUri}/{o.Scope}", gtwAppId, gtwSecret, redirectUris, clientAppId, clientSecret);
     }
 
@@ -421,8 +422,9 @@ sealed class Registrar(Options o)
         roleId = (string)role["id"]!;
 
         var apiBody = api?.DeepClone().AsObject() ?? [];
-        // v1 tokens: "aud" is the identifier URI, the audience the settings validate.
-        apiBody["requestedAccessTokenVersion"] = 1;
+        // v2 tokens: "aud" is the app id of the API and "iss" https://login.microsoftonline.com/<tenant>/v2.0, the
+        // issuer of the v2.0 metadata address the settings use.
+        apiBody["requestedAccessTokenVersion"] = 2;
         apiBody["oauth2PermissionScopes"] = Merge(api?["oauth2PermissionScopes"], "value", [o.Scope], [scope]);
         if (preAuthorizedAppId is not null)
         {
@@ -631,7 +633,9 @@ sealed class Registrar(Options o)
             var authority = Obj(auth, "DefaultAuthority");
             var oldAuthority = (string?)authority["Url"];
             edit.Set(authority, "Url", r.Authority, "Authentication.DefaultAuthority.Url");
-            if (authority.ContainsKey("MetaDataAddress")) edit.Set(authority, "MetaDataAddress", r.MetadataAddress, "Authentication.DefaultAuthority.MetaDataAddress");
+            // Always written: without it the metadata of Url is the v1 one, whose issuer (sts.windows.net) is not the
+            // issuer of the v2 tokens.
+            edit.Set(authority, "MetaDataAddress", r.MetadataAddress, "Authentication.DefaultAuthority.MetaDataAddress");
 
             var oauth2 = Obj(auth, "OAuth2.Settings");
             edit.Set(oauth2, "Audiences", Array([r.Audience]), "Authentication.OAuth2.Settings.Audiences");
@@ -642,7 +646,7 @@ sealed class Registrar(Options o)
             {
                 var openId = Obj(auth, "OpenId.Settings");
                 edit.Set(openId, "ClientId", r.GtwClientId, "Authentication.OpenId.Settings.ClientId");
-                edit.Set(Obj(openId, "TokenEndpoint"), "resource", r.Audience, "Authentication.OpenId.Settings.TokenEndpoint.resource");
+                edit.Set(Obj(openId, "TokenEndpoint"), "resource", r.IdentifierUri, "Authentication.OpenId.Settings.TokenEndpoint.resource");
                 edit.Set(openId, "Audiences", Array([r.Audience]), "Authentication.OpenId.Settings.Audiences");
                 edit.Set(openId, "Scopes", Array(["openid", "profile", "offline_access", r.Scope]), "Authentication.OpenId.Settings.Scopes");
                 if (o.WriteSecrets && r.GtwSecret is not null)
@@ -652,10 +656,10 @@ sealed class Registrar(Options o)
 
             if (auth["ClientTokens"]?["Service"] is JsonObject service && r.ServiceClientId is not null)
             {
-                edit.Set(service, "Scopes", Array([$"{r.Audience}/.default"]), "Authentication.ClientTokens.Service.Scopes");
+                edit.Set(service, "Scopes", Array([$"{r.IdentifierUri}/.default"]), "Authentication.ClientTokens.Service.Scopes");
                 var settings = Obj(service, "Settings");
                 edit.Set(settings, "ClientId", r.ServiceClientId, "Authentication.ClientTokens.Service.Settings.ClientId");
-                edit.Set(settings, "resource", r.Audience, "Authentication.ClientTokens.Service.Settings.resource");
+                edit.Set(settings, "resource", r.IdentifierUri, "Authentication.ClientTokens.Service.Settings.resource");
                 if (o.WriteSecrets && r.ServiceClientSecret is not null)
                     edit.Set(settings, "ClientSecret", r.ServiceClientSecret, "Authentication.ClientTokens.Service.Settings.ClientSecret", secret: true);
             }
@@ -713,7 +717,8 @@ sealed class Registrar(Options o)
             Out.Line("  Gtw and services");
             Out.Line($"    DefaultAuthority.Url               {r.Authority}");
             Out.Line($"    DefaultAuthority.MetaDataAddress   {r.MetadataAddress}");
-            Out.Line($"    OAuth2.Settings.Audiences          {r.Audience}");
+            Out.Line($"    OAuth2.Settings.Audiences          {r.Audience}   (app id of the API: aud of v2 tokens)");
+            Out.Line($"    API identifier URI                 {r.IdentifierUri}");
             Out.Line($"    OAuth2.Settings.Scopes             {r.Scope}");
             Out.Line("  Gtw (OpenId.Settings)");
             Out.Line($"    ClientId                           {r.GtwClientId}");
@@ -724,8 +729,8 @@ sealed class Registrar(Options o)
             if (r.ServiceClientId is not null)
             {
                 Out.Line("  Services (ClientTokens.Service, client credentials)");
-                Out.Line($"    Scopes                             {r.Audience}/.default");
-                Out.Line($"    Settings.resource                  {r.Audience}");
+                Out.Line($"    Scopes                             {r.IdentifierUri}/.default");
+                Out.Line($"    Settings.resource                  {r.IdentifierUri}");
                 Out.Line($"    Settings.ClientId                  {r.ServiceClientId}");
                 Out.Line(r.ServiceClientSecret is not null
                     ? $"    Settings.ClientSecret              {r.ServiceClientSecret}   (encrypt it: Decrypt:<value>)"
@@ -773,7 +778,7 @@ sealed class Registrar(Options o)
 }
 
 sealed record Result(
-    string Environment, string TenantId, string Authority, string MetadataAddress, string Audience, string Scope,
+    string Environment, string TenantId, string Authority, string MetadataAddress, string IdentifierUri, string Audience, string Scope,
     string GtwClientId, string? GtwSecret, string[] RedirectUris, string? ServiceClientId, string? ServiceClientSecret)
 {
     public List<string> UpdatedFiles { get; } = [];
@@ -784,6 +789,7 @@ sealed record Result(
         ["TenantId"] = TenantId,
         ["openid_authority"] = Authority,
         ["ida_metadataaddress"] = MetadataAddress,
+        ["IdentifierUri"] = IdentifierUri,
         ["oauth2_audiences"] = Audience,
         ["oauth2_scopes"] = Scope,
         ["openid_clientid"] = GtwClientId,
@@ -791,7 +797,7 @@ sealed record Result(
         ["GtwRedirectUris"] = new JsonArray([.. RedirectUris.Select(u => (JsonNode)JsonValue.Create(u))]),
         ["ServiceClientId"] = ServiceClientId,
         ["ServiceClientSecret"] = ServiceClientSecret,
-        ["ServiceScope"] = $"{Audience}/.default",
+        ["ServiceScope"] = $"{IdentifierUri}/.default",
         ["UpdatedFiles"] = new JsonArray([.. UpdatedFiles.Select(f => (JsonNode)JsonValue.Create(f))]),
     };
 }

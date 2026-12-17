@@ -10,8 +10,13 @@
 #   - schemas/registration/v<major>.json exists: the package major version follows the schema version;
 #   - the tests pass.
 #
-# The push runs in the "nuget" environment. Store NUGET_API_KEY there (Settings > Environments > nuget), and add
-# required reviewers to that environment if a publish must be approved by someone.
+# The push uses nuget.org Trusted Publishing: no API key is stored. The job asks GitHub for an OIDC token and trades
+# it for a temporary nuget.org key (valid one hour), right before the push. This needs:
+#   - on nuget.org, a Trusted Publishing policy for repository Arc4u-org/Blueprint, workflow file
+#     idp-registration-publish.yml and environment nuget;
+#   - in the "nuget" environment (Settings > Environments > nuget), the secret NUGET_USER: the nuget.org user name
+#     (profile name, not the e-mail address) of the policy owner.
+# Add required reviewers to that environment if a publish must be approved by someone.
 name: IDP-Registration publish
 
 on:
@@ -33,6 +38,10 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     environment: nuget
+    permissions:
+      contents: read
+      # Lets the job request the GitHub OIDC token that nuget.org Trusted Publishing exchanges for a temporary key.
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,5 +90,12 @@ jobs:
           name: Arc4u.IdpRegistration-${{ steps.version.outputs.version }}
           path: IDP-Registration/out/
 
+      # Right before the push: the temporary key expires one hour after this step.
+      - name: Log in to nuget.org
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Push to nuget.org
-        run: dotnet nuget push "out/*.nupkg" --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        run: dotnet nuget push "out/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate

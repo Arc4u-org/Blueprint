@@ -515,6 +515,10 @@ Before packing, the publish workflow stops with an error when:
 - `schemas/registration/v<major>.json` does not exist (the package major version follows the schema version);
 - a test fails.
 
-The push runs in the GitHub environment `nuget`. Store the `NUGET_API_KEY` secret there (Settings > Environments >
-nuget), and add required reviewers to that environment if a publish must also be approved by someone. A version
-already on nuget.org is skipped, not replaced: nuget.org never lets a published version change.
+The push runs in the GitHub environment `nuget` and uses nuget.org Trusted Publishing, so no API key is stored: the
+workflow trades a GitHub OIDC token for a temporary nuget.org key, valid one hour. It needs a Trusted Publishing
+policy on nuget.org (repository `Arc4u-org/Blueprint`, workflow file `idp-registration-publish.yml`, environment
+`nuget`) and the `NUGET_USER` secret in the `nuget` environment (Settings > Environments > nuget): the nuget.org user
+name of the policy owner, its profile name and not its e-mail address. Add required reviewers to that environment if a
+publish must also be approved by someone. A version already on nuget.org is skipped, not replaced: nuget.org never
+lets a published version change.

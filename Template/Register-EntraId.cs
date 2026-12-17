@@ -1,46 +1,59 @@
 #!/usr/bin/env dotnet
 #:package Azure.Identity@1.21.0
+#:package Arc4u.IdpRegistration@1.0.0-preview.1
+#:package Arc4u@9.1.1
 #:property PublishAot=false
 #:property Nullable=enable
 #:property ImplicitUsings=enable
 
-// Registers in Entra ID (Azure AD) the applications a generated Arc4u solution needs, per environment, and writes
-// the values into the solution's settings.
+// Applies the IDP registration manifests of an Arc4u solution to Entra ID (Azure AD), and writes the registration
+// results. The registration tool of section 7 of the IDP-Registration README, for Entra ID.
 //
 //   dotnet run Register-EntraId.cs -- --solution-path ../../Guidance --what-if
-//   dotnet run Register-EntraId.cs -- --solution-path ../../Guidance
+//   dotnet run Register-EntraId.cs -- --solution-path ../../Guidance -e Development
+//   dotnet run Register-EntraId.cs -- --manifest ../../Guidance/OAuth2/Guidance.Staging.registration.json --certificate encryptor.crt.pem
 //
-// The solution has one gateway, which signs users in with OpenID Connect and also accepts OAuth2 bearer tokens, and
-// services behind it (Contract, ...) that only validate OAuth2 bearer tokens. The script finds them by their
-// appsettings.<Environment>.json files: a host whose Authentication section has OpenId.Settings is the Gtw, any other
-// host with an Authentication section is an OAuth2-only service.
+// Input: OAuth2/<Solution>.<Environment>.registration.json (schema registration/v1.json), written by the Arc4u CLI.
+// Output: OAuth2/<Solution>.<Environment>.EntraId.registration.result.json (schema registration-result/v1.json), next to
+// it: the provider is in the name, so the results of several IDPs can sit side by side.
 //
-// Per environment it creates or updates:
+// Per manifest it creates, or updates when needed, these app registrations, found again by their unique name:
 //
-//   <Solution> API (<Env>)             The resource every token is issued for. Identifier URI
-//                                      api://<app id of the API>, delegated scope user_impersonation,
-//                                      application role Service.Access, v2 access tokens (aud = app id of the API,
-//                                      issuer https://login.microsoftonline.com/<tenant>/v2.0, the issuer of the
-//                                      metadata address https://login.microsoftonline.com/<tenant>/v2.0).
-//   <Solution> Gtw (<Env>)             The OpenID Connect web client of the gateway: /signin-oidc and
-//                                      /signout-callback-oidc redirects, openid profile offline_access User.Read and
-//                                      the API scope (pre-authorized), a client secret.
-//   <Solution> Service client (<Env>)  The client-credentials caller (ClientTokens.Service of the services), granted
-//                                      Service.Access. Skip it with --skip-service-client.
+//   OAuth2                     <Solution> API (<Env>)            <solution>-<env>-api
+//                              Identifier URIs: the OAuth2.Audiences (api://<app id> when the tenant refuses them),
+//                              OAuth2.Scopes as delegated scopes, OAuth2.Roles as application roles, v2 tokens.
+//   OpenIdConnect.<key>        <DisplayName> (<Env>)             <solution>-<env>-<key>
+//                              Web, SPA or mobile/desktop platform with the redirect URIs, Graph openid profile
+//                              offline_access User.Read and its scopes of the API (pre-authorized), a client secret
+//                              for a Web client.
+//   ClientCredentials.<key>    <DisplayName> (<Env>)             <solution>-<env>-<key>client
+//                              A client secret, and its roles of the API granted (needs an administrator).
 //
-// The services get no registration of their own: they validate tokens issued for the API.
+// It only adds: an identifier URI, a redirect URI, a scope, a role or a permission that is already there is kept, and
+// nothing it does not manage is removed. An app that is up to date is not changed. A client secret is added only to a
+// new app or with --new-secret; otherwise the secret of the previous result file is kept.
 //
-// It signs in to Microsoft Graph with the Azure CLI (az login --allow-no-subscriptions). It can run again: it finds the
-// apps by unique name (<solution>-<environment>-api, -gtw, -serviceclient), keeps what it does not manage, leaves the
-// API with only its current identifier URI, and adds a client secret only to a new app or with --new-secret. Run with --help for every option.
+// The secrets in the result are Plain in Development and encrypted for the hosts otherwise (Decrypt:<value>, with the
+// certificate of --certificate / --certificate-name, by the Arc4u encryption the configuration decryptor reads).
+// The console never shows a secret: only its first characters.
+//
+// It reads only the manifests and writes only the results: it changes no settings file of the hosts. Writing the ids
+// and secrets of a result into the appsettings.<Environment>.json of the hosts is the next step of the contract (the
+// Arc4u CLI); until then, copy them from the result file.
+//
+// It signs in to Microsoft Graph with the Azure CLI (az login --allow-no-subscriptions). Run with --help for every
+// option.
 
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Arc4u.IdpRegistration;
+using Arc4u.Security.Cryptography;
 using Azure.Core;
 using Azure.Identity;
 
@@ -65,7 +78,7 @@ try
 {
     return await new Registrar(options).RunAsync();
 }
-catch (Exception e) when (e is RegistrationException or GraphException or AuthenticationFailedException or CredentialUnavailableException)
+catch (Exception e) when (e is RegistrationException or GraphException or AuthenticationFailedException or CredentialUnavailableException or JsonException)
 {
     Out.Error(e.Message);
     return 1;
@@ -75,66 +88,55 @@ catch (Exception e) when (e is RegistrationException or GraphException or Authen
 
 sealed class Options
 {
+    public List<string> Manifests { get; } = [];
     public string? SolutionPath { get; private set; }
-    public string? Solution { get; private set; }
     public List<string> Environments { get; } = [];
     public string? TenantId { get; private set; }
-    public Dictionary<string, string> GtwUrls { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public string IdentifierUriFormat { get; private set; } = "api://{appId}";
-    public string Scope { get; private set; } = "user_impersonation";
-    public string CallbackPath { get; private set; } = "/signin-oidc";
-    public string SignedOutCallbackPath { get; private set; } = "/signout-callback-oidc";
+    public string Provider { get; private set; } = "EntraId";
+    public string? IdentifierUriFormat { get; private set; }
     public bool EnableIdTokenIssuance { get; private set; }
-    public bool SkipServiceClient { get; private set; }
     public bool NewSecret { get; private set; }
     public int SecretMonths { get; private set; } = 12;
+    public string? CertificateFile { get; private set; }
+    public string? CertificateName { get; private set; }
     public bool GrantAdminConsent { get; private set; }
-    public bool NoSettings { get; private set; }
     public bool RestoreDeleted { get; private set; }
-    public bool WriteSecrets { get; private set; }
-    public string? OutFile { get; private set; }
     public bool WhatIf { get; private set; }
     public bool Help { get; private set; }
 
     public const string Usage = """
-        Registers the Entra ID applications of a generated Arc4u solution (Gtw: OpenID Connect + OAuth2, services: OAuth2).
+        Applies the IDP registration manifests of an Arc4u solution to Entra ID and writes the registration results.
 
-        Usage: dotnet run Register-EntraId.cs -- --solution-path <folder> [options]
+        Usage: dotnet run Register-EntraId.cs -- (--solution-path <folder> | --manifest <file>) [options]
 
-          --solution-path <folder>      The solution folder (required). Its hosts are found by their
-                                        appsettings.<Environment>.json files with an Authentication section.
-          --solution <name>             The solution name. Default: the name of the only .slnx/.sln in the folder.
-          -e, --environment <env>       The environment to register and the settings to update: Development uses
-                                        appsettings.Development.json, Staging appsettings.Staging.json, ...
-                                        Repeat it, or separate names with commas, for more (-e Development,Staging).
-                                        Default: every environment that has an appsettings.<env>.json.
+          --solution-path <folder>      The solution folder: its OAuth2/<Solution>.<Environment>.registration.json
+                                        files are applied.
+          --manifest <file>             A manifest to apply; repeat it for more. The solution folder is then the
+                                        parent of its OAuth2 folder, unless --solution-path is given.
+          -e, --environment <env>       Only the manifests of this environment. Repeat it, or separate names with
+                                        commas (-e Development,Staging). Default: every manifest.
           --tenant <id>                 The tenant. Default: the tenant of the current az login.
-          --gtw-url [<env>=]<url>       The base URL of the Gtw for an environment; repeat it per environment.
-                                        Default: the https applicationUrl of launchSettings.json for Development,
-                                        else the origin of HealthChecksUI.HealthChecks[0].Uri in the Gtw settings.
-          --identifier-uri-format <f>   The identifier URI of the API; {solution}, {environment}, {tenantId} and
-                                        {appId} are replaced. Default: api://{appId}, the app id of the API,
-                                        unique and accepted by every tenant. Other accepted forms:
-                                        api://{tenantId}/{solution}.{environment}, or
-                                        https://<verified domain>/{solution}/{environment}.
-          --scope <name>                The delegated scope of the API. Default: user_impersonation.
-          --callback-path <path>        The OpenID Connect redirect path of the Gtw. Default: /signin-oidc.
-          --signed-out-callback-path <path>
-                                        The post-logout redirect path. Default: /signout-callback-oidc.
-          --enable-id-token-issuance    Let the Gtw receive ID tokens from the authorize endpoint (hybrid flow).
-          --skip-service-client         Do not register the client-credentials client.
-          --new-secret                  Add a new client secret to the existing Gtw and Service client apps.
+          --provider <name>             The Provider written in the result and in its file name
+                                        (<Solution>.<Env>.<provider>.registration.result.json): the STS name of the
+                                        company configuration. Default: EntraId.
+          --identifier-uri <format>     The identifier URI of the API, instead of the OAuth2.Audiences of the
+                                        manifest; {solution}, {environment}, {tenantId} and {appId} are replaced,
+                                        e.g. api://{appId} or https://<verified domain>/{solution}/{environment}.
+                                        Without it, an audience the tenant refuses falls back to api://{appId}.
+          --enable-id-token-issuance    Let the Web clients receive ID tokens from the authorize endpoint (hybrid).
+          --new-secret                  Add a new client secret to the existing confidential clients.
           --secret-months <n>           The lifetime of a new secret, 1-24 months. Default: 12.
-          --grant-admin-consent         Grant tenant-wide consent to the Gtw for openid, profile, offline_access
-                                        and User.Read (needs an administrator).
+          --certificate <file>          The certificate (PEM or DER, public key only) the secrets are encrypted for:
+                                        the EncryptionCertificate of the environment. Required outside Development
+                                        when a secret is created; in Development the secrets are Plain without it.
+          --certificate-name <name>     The same, found by subject name or thumbprint in CurrentUser\My, then
+                                        LocalMachine\My.
+          --grant-admin-consent         Grant tenant-wide consent to the OpenID Connect clients for openid, profile,
+                                        offline_access and User.Read (needs an administrator).
           --restore-deleted             Restore an app that was deleted (it stays 30 days in the recycle bin and
                                         keeps its unique name, so no new app can be created), and give it a new
                                         client secret.
-          --no-settings                 Do not change the settings files; only print the values.
-          --write-secrets               Write new secrets, in clear text, into the settings files. Without it they
-                                        are only printed: encrypt them for the settings (Decrypt:<value>).
-          --out-file <file>             Also write the result, secrets included, to this JSON file.
-          --what-if                     Show what would be created or changed, and change nothing.
+          --what-if                     Show what would be created or changed, and change nothing (no result file).
           -h, --help                    Show this help.
         """;
 
@@ -150,38 +152,29 @@ sealed class Options
             switch (arg)
             {
                 case "--solution-path": o.SolutionPath = Value(); break;
-                case "--solution": o.Solution = Value(); break;
+                case "--manifest": o.Manifests.Add(Value()); break;
                 case "-e" or "--environment" or "--env": o.Environments.AddRange(Value().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
                 case "--tenant": o.TenantId = Value(); break;
-                case "--gtw-url":
-                    var v = Value();
-                    var eq = v.IndexOf('=');
-                    if (eq > 0 && !v[..eq].Contains("://", StringComparison.Ordinal)) o.GtwUrls[v[..eq]] = v[(eq + 1)..].TrimEnd('/');
-                    else o.GtwUrls[""] = v.TrimEnd('/');
+                case "--provider":
+                    o.Provider = Regex.IsMatch(Value(), "^[A-Za-z0-9][A-Za-z0-9_-]*$") ? args[i] : throw new ArgumentException("--provider takes letters, digits, '_' and '-' only: it is part of the result file name.");
                     break;
-                case "--identifier-uri-format": o.IdentifierUriFormat = Value(); break;
-                case "--scope": o.Scope = Value(); break;
-                case "--callback-path": o.CallbackPath = Value(); break;
-                case "--signed-out-callback-path": o.SignedOutCallbackPath = Value(); break;
+                case "--identifier-uri": o.IdentifierUriFormat = Value(); break;
                 case "--enable-id-token-issuance": o.EnableIdTokenIssuance = true; break;
-                case "--skip-service-client": o.SkipServiceClient = true; break;
                 case "--new-secret": o.NewSecret = true; break;
                 case "--secret-months":
                     o.SecretMonths = int.TryParse(Value(), out var m) && m is >= 1 and <= 24 ? m : throw new ArgumentException("--secret-months must be 1 to 24.");
                     break;
+                case "--certificate": o.CertificateFile = Value(); break;
+                case "--certificate-name": o.CertificateName = Value(); break;
                 case "--grant-admin-consent": o.GrantAdminConsent = true; break;
-                case "--no-settings": o.NoSettings = true; break;
                 case "--restore-deleted": o.RestoreDeleted = true; break;
-                case "--write-secrets": o.WriteSecrets = true; break;
-                case "--out-file": o.OutFile = Value(); break;
                 case "--what-if" or "--dry-run": o.WhatIf = true; break;
                 case "-h" or "--help" or "-?": o.Help = true; break;
                 default: throw new ArgumentException($"Unknown option '{arg}'.");
             }
         }
-        if (!o.Help && o.SolutionPath is null) throw new ArgumentException("--solution-path is required.");
-        if (o.GtwUrls.ContainsKey("") && o.Environments.Count != 1)
-            throw new ArgumentException("--gtw-url without '<env>=' needs exactly one --environment.");
+        if (!o.Help && o.SolutionPath is null && o.Manifests.Count == 0) throw new ArgumentException("--solution-path or --manifest is required.");
+        if (o.CertificateFile is not null && o.CertificateName is not null) throw new ArgumentException("Pass --certificate or --certificate-name, not both.");
         return o;
     }
 }
@@ -190,10 +183,29 @@ sealed class Options
 
 #region Registration
 
+// One manifest to apply, and what its registration gave.
+sealed class Job
+{
+    public required string ManifestPath { get; init; }
+    public required RegistrationManifest Manifest { get; init; }
+    public required string Root { get; init; }
+    public required string Provider { get; init; }
+    // <Solution>.<Environment>.<Provider>.registration.result.json, as the contract names it (section 2 of the IDP-Registration
+    // README): the provider tells which IDP the ids and secrets are of. Built here until a package with
+    // RegistrationFiles.ResultFileName(solution, environment, provider) is published.
+    public string ResultPath => Path.Combine(Path.GetDirectoryName(ManifestPath)!, $"{Manifest.Solution}.{Manifest.Environment}.{Provider}.registration.result.json");
+    // The name without the provider, written by an earlier version: moved to ResultPath.
+    public string LegacyResultPath => Path.Combine(Path.GetDirectoryName(ManifestPath)!, RegistrationFiles.ResultFileName(Manifest.Solution, Manifest.Environment));
+    public RegistrationResult? Previous { get; set; }
+    public RegistrationResult Result { get; set; } = null!;
+    public string ApiAppId { get; set; } = "";
+    public string IdentifierUri { get; set; } = "";
+    public bool IsDevelopment => Manifest.Environment.Equals(RegistrationResultValidator.DevelopmentEnvironment, StringComparison.OrdinalIgnoreCase);
+}
+
 sealed class Registrar(Options o)
 {
     const string GraphAppId = "00000003-0000-0000-c000-000000000000";
-    const string RoleValue = "Service.Access";
     const string Tool = "Register-EntraId.cs";
 
     static readonly (string Name, string Id)[] GraphScopes =
@@ -204,43 +216,58 @@ sealed class Registrar(Options o)
         ("User.Read", "e1fe6dd8-ba31-4d61-89e7-88639da4683d"),
     ];
 
-    static readonly string[] EntraClaimsIdentifier = ["http://schemas.microsoft.com/identity/claims/objectidentifier", "oid"];
-
     Graph _graph = null!;
-    string _solution = "";
-    string _solutionLower = "";
     string _tenantId = "";
+    X509Certificate2? _certificate;
+    // Per manifest: the ids of the scopes and roles of the API, by name.
+    readonly Dictionary<string, string> _scopeIds = new(StringComparer.Ordinal);
+    readonly Dictionary<string, string> _roleIds = new(StringComparer.Ordinal);
 
     public async Task<int> RunAsync()
     {
-        var root = Path.GetFullPath(o.SolutionPath!);
-        if (!Directory.Exists(root)) throw new RegistrationException($"No folder {root}.");
+        var jobs = LoadManifests();
+        _certificate = LoadCertificate();
 
-        _solution = o.Solution ?? FindSolutionName(root);
-        if (!Regex.IsMatch(_solution, "^[A-Za-z][A-Za-z0-9_.-]*$")) throw new RegistrationException($"Invalid solution name '{_solution}'.");
-        _solutionLower = _solution.ToLowerInvariant();
+        foreach (var job in jobs)
+        {
+            if (!File.Exists(job.ResultPath) && File.Exists(job.LegacyResultPath) && IsResultOf(job.LegacyResultPath, o.Provider))
+            {
+                if (o.WhatIf)
+                {
+                    Out.Line($"(what if) would rename {Rel(job, job.LegacyResultPath)} to {Path.GetFileName(job.ResultPath)}");
+                    job.Previous = await RegistrationJson.LoadResultAsync(job.LegacyResultPath);
+                }
+                else
+                {
+                    File.Move(job.LegacyResultPath, job.ResultPath);
+                    Out.Line($"Renamed {Rel(job, job.LegacyResultPath)} to {Path.GetFileName(job.ResultPath)}");
+                }
+            }
+            if (File.Exists(job.ResultPath))
+            {
+                try
+                {
+                    job.Previous = await RegistrationJson.LoadResultAsync(job.ResultPath);
+                }
+                catch (JsonException e)
+                {
+                    Out.Warn($"{Rel(job, job.ResultPath)} is not a registration result, it is ignored ({e.Message}).");
+                }
+            }
 
-        var hosts = Host.Discover(root);
-        var gtws = hosts.Where(h => h.IsGtw).ToList();
-        if (gtws.Count != 1)
-            throw new RegistrationException($"Found {gtws.Count} hosts whose settings have Authentication.OpenId.Settings in {root}; expected one Gtw.");
-        var gtwHost = gtws[0];
-        var services = hosts.Where(h => !h.IsGtw).ToList();
-
-        var known = hosts.SelectMany(h => h.Files.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Order(EnvironmentOrder.Instance).ToList();
-        var environments = o.Environments.Count > 0 ? o.Environments : known;
-        foreach (var env in environments)
-            if (!known.Contains(env, StringComparer.OrdinalIgnoreCase))
-                throw new RegistrationException($"Unknown environment '{env}'; found: {string.Join(", ", known)}.");
-        environments = [.. environments.Select(e => known.First(k => k.Equals(e, StringComparison.OrdinalIgnoreCase)))];
-
-        Out.Line($"Solution {_solution}  ({root})");
-        Out.Line($"  Gtw       {gtwHost.Name}  (OpenID Connect + OAuth2)");
-        foreach (var s in services) Out.Line($"  Service   {s.Name}  (OAuth2{(s.HasClientTokens ? ", client credentials" : "")})");
+            // Outside Development a secret must be encrypted (registration-result schema): check before anything is created.
+            var confidential = job.Manifest.ClientCredentials.Count > 0 || job.Manifest.OpenIdConnect.Values.Any(c => c.Kind == OpenIdConnectKind.Web);
+            if (!job.IsDevelopment && _certificate is null && confidential && (job.Previous is null || o.NewSecret || o.RestoreDeleted))
+            {
+                var message = $"{job.Manifest.Environment}: outside Development the client secrets are encrypted for the hosts. Pass " +
+                    "--certificate <file> or --certificate-name <name> with the EncryptionCertificate of the environment.";
+                if (!o.WhatIf) throw new RegistrationException(message);
+                Out.Warn(message);
+            }
+        }
 
         // Microsoft Graph through the Azure CLI sign-in.
-        var credential = new AzureCliCredential(new AzureCliCredentialOptions { TenantId = o.TenantId });
-        _graph = new Graph(credential);
+        _graph = new Graph(new AzureCliCredential(new AzureCliCredentialOptions { TenantId = o.TenantId }));
         AccessToken token;
         try
         {
@@ -252,204 +279,338 @@ sealed class Registrar(Options o)
             throw new RegistrationException($"Cannot get a Microsoft Graph token from the Azure CLI: run \"{login}\" first. ({e.Message.Split('\n')[0]})");
         }
         var claims = Jwt.Payload(token.Token);
-        var tenantId = (string?)claims["tid"] ?? throw new RegistrationException("The Graph token has no tenant id.");
-        if (o.TenantId is not null && !tenantId.Equals(o.TenantId, StringComparison.OrdinalIgnoreCase))
-            throw new RegistrationException($"az is signed in to tenant {tenantId}, not {o.TenantId}: run \"az login --tenant {o.TenantId} --allow-no-subscriptions\".");
-        Out.Line($"Tenant {tenantId}, signed in as {(string?)claims["upn"] ?? (string?)claims["unique_name"] ?? (string?)claims["appid"]}");
-        if (o.WhatIf) Out.Line("(what if: nothing is created or changed)");
+        _tenantId = (string?)claims["tid"] ?? throw new RegistrationException("The Graph token has no tenant id.");
+        if (o.TenantId is not null && !_tenantId.Equals(o.TenantId, StringComparison.OrdinalIgnoreCase))
+            throw new RegistrationException($"az is signed in to tenant {_tenantId}, not {o.TenantId}: run \"az login --tenant {o.TenantId} --allow-no-subscriptions\".");
+        Out.Line($"Tenant {_tenantId}, signed in as {(string?)claims["upn"] ?? (string?)claims["unique_name"] ?? (string?)claims["appid"]}");
+        if (_certificate is not null) Out.Line($"Secrets encrypted for {_certificate.Subject} (thumbprint {_certificate.Thumbprint}, expires {_certificate.NotAfter:yyyy-MM-dd})");
+        if (o.WhatIf) Out.Line("(what if: nothing is created or changed, no file is written)");
 
-        var results = new List<Result>();
-        foreach (var env in environments)
+        foreach (var job in jobs)
         {
-            var gtwBase = ResolveGtwUrl(gtwHost, env);
-            _tenantId = tenantId;
-            results.Add(await RegisterAsync(env, tenantId, gtwBase));
+            await RegisterAsync(job);
+            await SaveResultAsync(job);
+            Report(job);
         }
 
-        if (!o.NoSettings)
-        {
-            Out.Line("");
-            Out.Line(o.WhatIf ? "Settings that would change" : "Settings");
-            foreach (var r in results) UpdateSettings(r, gtwHost, services);
-        }
-
-        Report(results);
+        if (!o.WhatIf && jobs.Any(j => SecretsOf(j.Result).Any(s => s.Protection == SecretProtection.Plain)))
+            Out.Warn("The Development result files hold the client secrets in clear: never commit them.");
         return 0;
     }
 
-    static string FindSolutionName(string root)
+    List<Job> LoadManifests()
     {
-        var files = Directory.GetFiles(root, "*.slnx").Concat(Directory.GetFiles(root, "*.sln")).ToList();
-        var names = files.Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        return names.Count == 1 ? names[0]! : throw new RegistrationException($"Found {names.Count} solution files in {root}; pass the name with --solution.");
+        var paths = new List<string>(o.Manifests.Select(Path.GetFullPath));
+        if (paths.Count == 0)
+        {
+            var folder = Path.Combine(Path.GetFullPath(o.SolutionPath!), RegistrationFiles.Folder);
+            if (!Directory.Exists(folder)) throw new RegistrationException($"No folder {folder}: the Arc4u CLI writes the registration manifests there.");
+            paths.AddRange(Directory.GetFiles(folder, "*.registration.json"));
+            if (paths.Count == 0) throw new RegistrationException($"No *.registration.json in {folder}.");
+        }
+
+        var jobs = new List<Job>();
+        var invalid = false;
+        foreach (var path in paths)
+        {
+            if (!File.Exists(path)) throw new RegistrationException($"No file {path}.");
+            RegistrationManifest manifest;
+            try
+            {
+                manifest = RegistrationJson.ReadManifest(File.ReadAllText(path));
+            }
+            catch (JsonException e)
+            {
+                throw new RegistrationException($"{path} is not a registration manifest: {e.Message}");
+            }
+
+            var errors = RegistrationManifestValidator.Validate(manifest).ToList();
+            errors.AddRange(UniqueNameErrors(manifest));
+            if (errors.Count > 0)
+            {
+                Out.Error($"{path} is not valid:");
+                foreach (var e in errors) Console.Error.WriteLine($"  {e}");
+                invalid = true;
+                continue;
+            }
+
+            var dir = Path.GetDirectoryName(path)!;
+            var root = o.SolutionPath is not null ? Path.GetFullPath(o.SolutionPath)
+                : Path.GetFileName(dir).Equals(RegistrationFiles.Folder, StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(dir)! : dir;
+            jobs.Add(new Job { ManifestPath = path, Manifest = manifest, Root = root, Provider = o.Provider });
+        }
+        if (invalid) throw new RegistrationException("Fix the manifests first: nothing was registered.");
+
+        if (o.Environments.Count > 0)
+        {
+            var known = jobs.Select(j => j.Manifest.Environment).ToList();
+            foreach (var env in o.Environments)
+                if (!known.Contains(env, StringComparer.OrdinalIgnoreCase))
+                    throw new RegistrationException($"No manifest for the environment '{env}'; found: {string.Join(", ", known)}.");
+            jobs = [.. jobs.Where(j => o.Environments.Contains(j.Manifest.Environment, StringComparer.OrdinalIgnoreCase))];
+        }
+
+        var duplicate = jobs.GroupBy(j => (j.Manifest.Solution.ToLowerInvariant(), j.Manifest.Environment.ToLowerInvariant())).FirstOrDefault(g => g.Count() > 1);
+        if (duplicate is not null) throw new RegistrationException($"Two manifests for {duplicate.First().Manifest.Solution} {duplicate.First().Manifest.Environment}.");
+        return [.. jobs.OrderBy(j => j.Manifest.Environment, EnvironmentOrder.Instance)];
     }
 
-    string ResolveGtwUrl(Host gtw, string env)
+    // The unique names of the apps of a manifest must differ: the keys become part of them.
+    static IEnumerable<string> UniqueNameErrors(RegistrationManifest m)
     {
-        if (o.GtwUrls.TryGetValue(env, out var url) || o.GtwUrls.TryGetValue("", out url)) return url;
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [UniqueName(m, "api")] = "OAuth2" };
+        foreach (var key in m.OpenIdConnect.Keys)
+            if (!names.TryAdd(UniqueName(m, key), $"OpenIdConnect.{key}"))
+                yield return $"OpenIdConnect.{key}: its Entra ID unique name {UniqueName(m, key)} is the one of {names[UniqueName(m, key)]}; choose another key.";
+        foreach (var key in m.ClientCredentials.Keys)
+            if (!names.TryAdd(UniqueName(m, key + "client"), $"ClientCredentials.{key}"))
+                yield return $"ClientCredentials.{key}: its Entra ID unique name {UniqueName(m, key + "client")} is the one of {names[UniqueName(m, key + "client")]}; choose another key.";
+        if (!Regex.IsMatch(m.Solution, "^[A-Za-z][A-Za-z0-9_.-]*$")) yield return $"Solution: '{m.Solution}' cannot be part of an Entra ID unique name.";
+        if (!Regex.IsMatch(m.Environment, "^[A-Za-z][A-Za-z0-9_.-]*$")) yield return $"Environment: '{m.Environment}' cannot be part of an Entra ID unique name.";
+    }
 
-        if (env.Equals("Development", StringComparison.OrdinalIgnoreCase))
+    static string UniqueName(RegistrationManifest m, string suffix) => $"{m.Solution}-{m.Environment}-{suffix}".ToLowerInvariant();
+
+    // A result file without the provider in its name is moved only when it is a result of this provider.
+    static bool IsResultOf(string path, string provider)
+    {
+        try
         {
-            var launch = Path.Combine(gtw.ProjectDir, "Properties", "launchSettings.json");
-            if (File.Exists(launch) && SettingsFile.Load(launch).Root["profiles"] is JsonObject profiles)
+            return RegistrationJson.ReadResult(File.ReadAllText(path)).Provider.Equals(provider, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    X509Certificate2? LoadCertificate()
+    {
+        X509Certificate2? cert = null;
+        if (o.CertificateFile is not null)
+        {
+            if (!File.Exists(o.CertificateFile)) throw new RegistrationException($"No certificate file {o.CertificateFile}.");
+            try
             {
-                var https = profiles.Select(p => (string?)p.Value?["applicationUrl"])
-                    .SelectMany(u => (u ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                    .FirstOrDefault(u => u.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
-                if (https is not null) return https.TrimEnd('/');
+                // The public key only: encrypting never needs the private key.
+                cert = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificateFromFile(o.CertificateFile);
+            }
+            catch (System.Security.Cryptography.CryptographicException e)
+            {
+                throw new RegistrationException($"Cannot read the certificate {o.CertificateFile}: {e.Message}");
             }
         }
-
-        if (gtw.Files.TryGetValue(env, out var file) &&
-            SettingsFile.Load(file).Root["HealthChecksUI"]?["HealthChecks"] is JsonArray checks &&
-            checks.Select(c => (string?)c?["Uri"]).FirstOrDefault(u => Uri.TryCreate(u, UriKind.Absolute, out _)) is { } check)
-            return new Uri(check).GetLeftPart(UriPartial.Authority);
-
-        throw new RegistrationException($"Cannot find the Gtw URL for {env}: pass --gtw-url {env}=https://<host>.");
-    }
-
-    async Task<Result> RegisterAsync(string env, string tenantId, string gtwBase)
-    {
-        var envLower = env.ToLowerInvariant();
-        string[] redirectUris = [gtwBase + o.CallbackPath, gtwBase + o.SignedOutCallbackPath];
-        Out.Line("");
-        Out.Line($"{env}  (Gtw {gtwBase})");
-
-        // 1. API: the audience of the Gtw and of the services.
-        var apiName = $"{_solution} API ({env})";
-        string scopeId = "", roleId = "";
-        var (api, _) = await SetApplicationAsync($"{_solutionLower}-{envLower}-api", apiName, app =>
-            ApiBody(app, IdentifierUri(env, (string)app["appId"]!), null, out scopeId, out roleId));
-        var apiAppId = (string)api["appId"]!;
-        var identifierUri = IdentifierUri(env, apiAppId);
-        var apiSpId = await EnsureServicePrincipalAsync(apiAppId, apiName);
-
-        // 2. Gtw: the OpenID Connect web client, which asks for the API scope.
-        var gtwName = $"{_solution} Gtw ({env})";
-        var (gtw, gtwCreated) = await SetApplicationAsync($"{_solutionLower}-{envLower}-gtw", gtwName, app =>
+        else if (o.CertificateName is not null)
         {
-            var web = app["web"] as JsonObject;
-            var others = Strings(web?["redirectUris"]).Where(u => !redirectUris.Contains(u, StringComparer.Ordinal));
-            var webBody = web?.DeepClone().AsObject() ?? [];
-            webBody.Remove("redirectUriSettings"); // mirrors redirectUris: sending both could contradict.
-            webBody["redirectUris"] = Array(redirectUris.Concat(others));
-            webBody["implicitGrantSettings"] = new JsonObject { ["enableIdTokenIssuance"] = o.EnableIdTokenIssuance, ["enableAccessTokenIssuance"] = false };
-            var graphAccess = new JsonObject
+            foreach (var location in new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
             {
-                ["resourceAppId"] = GraphAppId,
-                ["resourceAccess"] = new JsonArray([.. GraphScopes.Select(s => (JsonNode)new JsonObject { ["id"] = s.Id, ["type"] = "Scope" })]),
-            };
-            var apiAccess = new JsonObject
-            {
-                ["resourceAppId"] = apiAppId,
-                ["resourceAccess"] = new JsonArray(new JsonObject { ["id"] = scopeId, ["type"] = "Scope" }),
-            };
-            return new JsonObject
-            {
-                ["web"] = webBody,
-                ["requiredResourceAccess"] = Merge(app["requiredResourceAccess"], "resourceAppId", [GraphAppId, apiAppId], [graphAccess, apiAccess]),
-            };
-        });
-        var gtwAppId = (string)gtw["appId"]!;
-        var gtwSpId = await EnsureServicePrincipalAsync(gtwAppId, gtwName);
-        var gtwSecret = gtwCreated || o.NewSecret ? await AddSecretAsync(gtw) : null;
-
-        // 3. API again: pre-authorize the Gtw on the scope, so users get no consent prompt for it.
-        if (api["id"] is not null && !Placeholder(gtwAppId))
-        {
-            var body = ApiBody(api, identifierUri, gtwAppId, out _, out _);
-            await WriteAsync(HttpMethod.Patch, $"/applications/{api["id"]}", new JsonObject { ["api"] = body["api"]!.DeepClone() }, $"pre-authorize {gtwName} on {apiName}", retry: 3);
-        }
-
-        if (o.GrantAdminConsent && !Placeholder(gtwSpId)) await GrantGraphConsentAsync(gtwSpId, gtwName);
-
-        // 4. Service client: client credentials, with the Service.Access role of the API.
-        string? clientAppId = null, clientSecret = null;
-        if (!o.SkipServiceClient)
-        {
-            var clientName = $"{_solution} Service client ({env})";
-            var (client, clientCreated) = await SetApplicationAsync($"{_solutionLower}-{envLower}-serviceclient", clientName, app =>
-            {
-                var access = new JsonObject
+                using var store = new X509Store(StoreName.My, location);
+                store.Open(OpenFlags.ReadOnly);
+                var found = store.Certificates.Find(X509FindType.FindByThumbprint, o.CertificateName, false);
+                if (found.Count == 0) found = store.Certificates.Find(X509FindType.FindBySubjectName, o.CertificateName, false);
+                if (found.Count > 0)
                 {
-                    ["resourceAppId"] = apiAppId,
-                    ["resourceAccess"] = new JsonArray(new JsonObject { ["id"] = roleId, ["type"] = "Role" }),
-                };
-                return new JsonObject { ["requiredResourceAccess"] = Merge(app["requiredResourceAccess"], "resourceAppId", [apiAppId], [access]) };
-            });
-            clientAppId = (string)client["appId"]!;
-            var clientSpId = await EnsureServicePrincipalAsync(clientAppId, clientName);
-            if (clientCreated || o.NewSecret) clientSecret = await AddSecretAsync(client);
-            if (!Placeholder(clientSpId) && !Placeholder(apiSpId)) await GrantRoleAsync(clientSpId, apiSpId, roleId, clientName, apiName);
+                    cert = found.OrderByDescending(c => c.NotAfter).First();
+                    break;
+                }
+            }
+            if (cert is null) throw new RegistrationException($"No certificate '{o.CertificateName}' in CurrentUser\\My or LocalMachine\\My.");
         }
-
-        var authority = $"https://login.microsoftonline.com/{tenantId}";
-        return new Result(env, tenantId, authority, $"{authority}/v2.0", identifierUri, apiAppId,
-            $"{identifierUri}/{o.Scope}", gtwAppId, gtwSecret, redirectUris, clientAppId, clientSecret);
+        if (cert is null) return null;
+        if (cert.GetRSAPublicKey() is null && cert.GetECDiffieHellmanPublicKey() is null)
+            throw new RegistrationException($"The certificate {cert.Subject} has no RSA or EC key: Arc4u cannot encrypt with it.");
+        if (cert.NotAfter < DateTime.Now) Out.Warn($"The certificate {cert.Subject} expired on {cert.NotAfter:yyyy-MM-dd}.");
+        return cert;
     }
 
-    string IdentifierUri(string env, string appId) => o.IdentifierUriFormat
-        .Replace("{solution}", _solutionLower).Replace("{environment}", env.ToLowerInvariant())
-        .Replace("{tenantId}", _tenantId).Replace("{appId}", appId);
+    async Task RegisterAsync(Job job)
+    {
+        var m = job.Manifest;
+        _scopeIds.Clear();
+        _roleIds.Clear();
+        Out.Line("");
+        Out.Line($"{m.Solution} {m.Environment}  ({Rel(job, job.ManifestPath)})");
 
-    JsonObject ApiBody(JsonObject app, string identifierUri, string? preAuthorizedAppId, out string scopeId, out string roleId)
+        // 1. The API: the audience of the gateway and of every service.
+        var apiName = $"{m.Solution} API ({m.Environment})";
+        var (api, _) = await SetApplicationAsync(UniqueName(m, "api"), apiName,
+            app => ApiBody(app, m, DesiredIdentifierUris(m, (string)app["appId"]!), null),
+            o.IdentifierUriFormat is null ? app => ApiBody(app, m, [$"api://{app["appId"]}"], null) : null);
+        var apiAppId = (string)api["appId"]!;
+        var apiSpId = await EnsureServicePrincipalAsync(apiAppId, apiName);
+        job.ApiAppId = apiAppId;
+        job.IdentifierUri = PrimaryIdentifierUri(api, m, apiAppId);
+
+        // 2. The applications a user signs in to.
+        var result = new RegistrationResult
+        {
+            Schema = RegistrationSchemas.ResultV1Url,
+            Solution = m.Solution,
+            Environment = m.Environment,
+            Provider = o.Provider,
+            RegisteredAt = DateTimeOffset.UtcNow,
+            Authority = new RegisteredAuthority { Url = $"https://login.microsoftonline.com/{_tenantId}/v2.0" },
+            OAuth2 = new RegisteredApi { Audiences = [.. new[] { apiAppId, job.IdentifierUri }.Distinct()], ObjectId = (string?)api["id"] },
+        };
+        var preAuthorized = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, client) in m.OpenIdConnect)
+        {
+            var name = $"{client.DisplayName} ({m.Environment})";
+            var (app, created) = await SetApplicationAsync(UniqueName(m, key), name, a => OpenIdConnectBody(a, client, apiAppId));
+            var appId = (string)app["appId"]!;
+            var spId = await EnsureServicePrincipalAsync(appId, name);
+            if (client.Scopes.Count > 0) preAuthorized[appId] = client.Scopes;
+            if (o.GrantAdminConsent && !Placeholder(spId)) await GrantGraphConsentAsync(spId, name);
+            result.OpenIdConnect[key] = new RegisteredClient
+            {
+                ClientId = appId,
+                ObjectId = (string?)app["id"],
+                Secret = client.Kind == OpenIdConnectKind.Web ? await SecretAsync(job, app, created, job.Previous?.OpenIdConnect.GetValueOrDefault(key), name) : null,
+            };
+        }
+
+        // 3. The API again: pre-authorize those applications on their scopes, so users get no consent prompt for them.
+        var real = preAuthorized.Where(p => !Placeholder(p.Key)).ToDictionary(p => p.Key, p => p.Value);
+        if (real.Count > 0) await PatchAsync(api, ApiBody(api, m, Strings(api["identifierUris"]), real), apiName, retry: 3);
+
+        // 4. The service accounts: client credentials, with their roles of the API granted.
+        foreach (var (key, client) in m.ClientCredentials)
+        {
+            var name = $"{client.DisplayName} ({m.Environment})";
+            var (app, created) = await SetApplicationAsync(UniqueName(m, key + "client"), name, a => new JsonObject
+            {
+                ["requiredResourceAccess"] = AddAccess(a["requiredResourceAccess"], [(apiAppId, client.Roles.Select(r => (_roleIds[r], "Role")))]),
+            });
+            var appId = (string)app["appId"]!;
+            var spId = await EnsureServicePrincipalAsync(appId, name);
+            if (!Placeholder(spId) && !Placeholder(apiSpId))
+                foreach (var role in client.Roles) await GrantRoleAsync(spId, apiSpId, _roleIds[role], role, name, apiName);
+            result.ClientCredentials[key] = new RegisteredClient
+            {
+                ClientId = appId,
+                ObjectId = (string?)app["id"],
+                Secret = await SecretAsync(job, app, created, job.Previous?.ClientCredentials.GetValueOrDefault(key), name),
+            };
+        }
+        job.Result = result;
+    }
+
+    IEnumerable<string> DesiredIdentifierUris(RegistrationManifest m, string appId) => o.IdentifierUriFormat is null
+        ? m.OAuth2.Audiences
+        : [o.IdentifierUriFormat.Replace("{solution}", m.Solution.ToLowerInvariant()).Replace("{environment}", m.Environment.ToLowerInvariant())
+            .Replace("{tenantId}", _tenantId).Replace("{appId}", appId)];
+
+    // The identifier URI the scopes are named after: the wanted one when the API has it, else api://<app id>.
+    string PrimaryIdentifierUri(JsonObject api, RegistrationManifest m, string appId)
+    {
+        var uris = Strings(api["identifierUris"]).ToList();
+        var desired = DesiredIdentifierUris(m, appId).ToList();
+        if (o.WhatIf && api["id"] is null) return desired[0];
+        return desired.FirstOrDefault(uris.Contains) ?? uris.FirstOrDefault(u => u == $"api://{appId}") ?? uris.FirstOrDefault() ?? desired[0];
+    }
+
+    JsonObject ApiBody(JsonObject app, RegistrationManifest m, IEnumerable<string> identifierUris, Dictionary<string, List<string>>? preAuthorized)
     {
         var api = app["api"] as JsonObject;
-        // An existing scope or role is kept as is: Graph refuses to change one that is enabled.
-        var scope = Objects(api?["oauth2PermissionScopes"]).FirstOrDefault(s => (string?)s["value"] == o.Scope)?.DeepClone().AsObject()
-            ?? new JsonObject
-            {
-                ["id"] = Guid.NewGuid().ToString(),
-                ["value"] = o.Scope,
-                ["type"] = "User",
-                ["isEnabled"] = true,
-                ["adminConsentDisplayName"] = $"Access {_solution}",
-                ["adminConsentDescription"] = $"Allows the app to call {_solution} on behalf of the signed-in user.",
-                ["userConsentDisplayName"] = $"Access {_solution}",
-                ["userConsentDescription"] = $"Allows the app to call {_solution} on your behalf.",
-            };
-        var role = Objects(app["appRoles"]).FirstOrDefault(r => (string?)r["value"] == RoleValue)?.DeepClone().AsObject()
-            ?? new JsonObject
-            {
-                ["id"] = Guid.NewGuid().ToString(),
-                ["value"] = RoleValue,
-                ["displayName"] = $"{_solution} service access",
-                ["description"] = $"Allows a service to call {_solution} with its own identity (client credentials).",
-                ["allowedMemberTypes"] = new JsonArray("Application"),
-                ["isEnabled"] = true,
-            };
-        scopeId = (string)scope["id"]!;
-        roleId = (string)role["id"]!;
-
         var apiBody = api?.DeepClone().AsObject() ?? [];
-        // v2 tokens: "aud" is the app id of the API and "iss" https://login.microsoftonline.com/<tenant>/v2.0, the
-        // issuer of the v2.0 metadata address the settings use.
+        // v2 tokens: "aud" is the app id of the API, "iss" https://login.microsoftonline.com/<tenant>/v2.0.
         apiBody["requestedAccessTokenVersion"] = 2;
-        apiBody["oauth2PermissionScopes"] = Merge(api?["oauth2PermissionScopes"], "value", [o.Scope], [scope]);
-        if (preAuthorizedAppId is not null)
+
+        // A scope or role that is there keeps its id, value and state; only its texts follow the manifest.
+        var scopes = Objects(api?["oauth2PermissionScopes"]).Select(s => s.DeepClone().AsObject()).ToList();
+        foreach (var s in m.OAuth2.Scopes)
         {
-            var existing = Objects(api?["preAuthorizedApplications"]).FirstOrDefault(p => (string?)p["appId"] == preAuthorizedAppId);
-            var ids = Strings(existing?["delegatedPermissionIds"]).Append(scopeId).Distinct();
-            apiBody["preAuthorizedApplications"] = Merge(api?["preAuthorizedApplications"], "appId", [preAuthorizedAppId],
-                [new JsonObject { ["appId"] = preAuthorizedAppId, ["delegatedPermissionIds"] = Array(ids) }]);
+            var text = s.Description ?? $"Access {m.Solution} ({s.Name})";
+            var scope = scopes.FirstOrDefault(x => (string?)x["value"] == s.Name);
+            if (scope is null)
+            {
+                scope = new JsonObject { ["id"] = Guid.NewGuid().ToString(), ["value"] = s.Name, ["type"] = "User", ["isEnabled"] = true };
+                scopes.Add(scope);
+            }
+            if (scope["adminConsentDisplayName"] is null || s.Description is not null)
+                foreach (var k in new[] { "adminConsentDisplayName", "adminConsentDescription", "userConsentDisplayName", "userConsentDescription" })
+                    scope[k] = text;
+            _scopeIds[s.Name] = (string)scope["id"]!;
+        }
+        apiBody["oauth2PermissionScopes"] = new JsonArray([.. scopes]);
+
+        if (preAuthorized is not null)
+        {
+            var list = Objects(api?["preAuthorizedApplications"]).Select(p => p.DeepClone().AsObject()).ToList();
+            foreach (var (appId, names) in preAuthorized)
+            {
+                var entry = list.FirstOrDefault(p => (string?)p["appId"] == appId);
+                if (entry is null) list.Add(entry = new JsonObject { ["appId"] = appId, ["delegatedPermissionIds"] = new JsonArray() });
+                entry["delegatedPermissionIds"] = Union(entry["delegatedPermissionIds"], names.Select(n => _scopeIds[n]));
+            }
+            apiBody["preAuthorizedApplications"] = new JsonArray([.. list]);
         }
 
-        // The API has one identifier URI, the audience of the settings: the others, such as one of an earlier
-        // --identifier-uri-format, are removed. Tokens requested for a removed URI are no longer issued.
-        if (preAuthorizedAppId is null)
-            foreach (var old in Strings(app["identifierUris"]).Where(u => u != identifierUri))
-                Out.Line($"  {(o.WhatIf ? "would remove" : "removes")} the identifier URI {old} of {app["displayName"]}");
-        string[] uris = [identifierUri];
+        var roles = Objects(app["appRoles"]).Select(r => r.DeepClone().AsObject()).ToList();
+        foreach (var r in m.OAuth2.Roles)
+        {
+            var role = roles.FirstOrDefault(x => (string?)x["value"] == r.Name);
+            if (role is null)
+            {
+                role = new JsonObject { ["id"] = Guid.NewGuid().ToString(), ["value"] = r.Name, ["allowedMemberTypes"] = new JsonArray("Application"), ["isEnabled"] = true };
+                roles.Add(role);
+            }
+            if (role["displayName"] is null || r.Description is not null)
+            {
+                role["displayName"] = r.Description ?? r.Name;
+                role["description"] = r.Description ?? $"The {r.Name} role of {m.Solution}.";
+            }
+            _roleIds[r.Name] = (string)role["id"]!;
+        }
+
         return new JsonObject
         {
-            ["identifierUris"] = Array(uris),
-            ["appRoles"] = Merge(app["appRoles"], "value", [RoleValue], [role]),
+            ["identifierUris"] = Union(app["identifierUris"], identifierUris),
+            ["appRoles"] = new JsonArray([.. roles]),
             ["api"] = apiBody,
         };
     }
 
-    // Finds the app by its unique name, creates it when missing, then applies the properties.
-    async Task<(JsonObject App, bool Created)> SetApplicationAsync(string uniqueName, string displayName, Func<JsonObject, JsonObject> properties)
+    JsonObject OpenIdConnectBody(JsonObject app, OpenIdConnectClient client, string apiAppId)
+    {
+        // Entra ID only sends the user back after sign-out to a registered redirect URI.
+        var uris = client.RedirectUris.Concat(client.PostLogoutRedirectUris).Distinct(StringComparer.Ordinal).ToList();
+        var body = new JsonObject();
+        switch (client.Kind)
+        {
+            case OpenIdConnectKind.Web:
+                var web = (app["web"] as JsonObject)?.DeepClone().AsObject() ?? [];
+                web.Remove("redirectUriSettings"); // mirrors redirectUris: sending both could contradict.
+                web["redirectUris"] = Union(web["redirectUris"], uris);
+                if (o.EnableIdTokenIssuance)
+                {
+                    var grant = (web["implicitGrantSettings"] as JsonObject)?.DeepClone().AsObject() ?? [];
+                    grant["enableIdTokenIssuance"] = true;
+                    web["implicitGrantSettings"] = grant;
+                }
+                body["web"] = web;
+                break;
+            case OpenIdConnectKind.Spa:
+                var spa = (app["spa"] as JsonObject)?.DeepClone().AsObject() ?? [];
+                spa["redirectUris"] = Union(spa["redirectUris"], uris);
+                body["spa"] = spa;
+                break;
+            case OpenIdConnectKind.Native:
+                var native = (app["publicClient"] as JsonObject)?.DeepClone().AsObject() ?? [];
+                native["redirectUris"] = Union(native["redirectUris"], uris);
+                body["publicClient"] = native;
+                body["isFallbackPublicClient"] = true;
+                break;
+        }
+        var access = new List<(string, IEnumerable<(string, string)>)> { (GraphAppId, GraphScopes.Select(s => (s.Id, "Scope"))) };
+        if (client.Scopes.Count > 0) access.Add((apiAppId, client.Scopes.Select(s => (_scopeIds[s], "Scope"))));
+        body["requiredResourceAccess"] = AddAccess(app["requiredResourceAccess"], access);
+        return body;
+    }
+
+    // Finds the app by its unique name, creates it when missing, then applies the properties that differ.
+    async Task<(JsonObject App, bool Created)> SetApplicationAsync(string uniqueName, string displayName, Func<JsonObject, JsonObject> properties,
+        Func<JsonObject, JsonObject>? identifierFallback = null)
     {
         var app = (await _graph.FilterAsync("applications", $"uniqueName eq '{uniqueName}'")).FirstOrDefault();
         var created = app is null;
@@ -466,7 +627,7 @@ sealed class Registrar(Options o)
             {
                 var message = $"{displayName} ({deleted["appId"]}) was deleted on {when} and still holds the unique name '{uniqueName}'. " +
                     "Run again with --restore-deleted to restore it (it gets a new client secret), or delete it permanently: " +
-                    $"Entra admin center > App registrations > Deleted applications > Delete permanently, or " +
+                    "Entra admin center > App registrations > Deleted applications > Delete permanently, or " +
                     $"az rest --method DELETE --url https://graph.microsoft.com/v1.0/directory/deletedItems/{id}";
                 if (!o.WhatIf) throw new RegistrationException(message);
                 Out.Warn(message);
@@ -482,6 +643,7 @@ sealed class Registrar(Options o)
                 app = (await _graph.SendAsync(HttpMethod.Get, $"/applications/{id}", retry: 4))!.AsObject();
                 Out.Line($"  restored {displayName} ({app["appId"]}), deleted on {when}");
             }
+            created = true; // a restored app gets a new secret: the old one is not known.
         }
 
         if (app is null)
@@ -489,7 +651,7 @@ sealed class Registrar(Options o)
             if (o.WhatIf)
             {
                 app = new JsonObject { ["appId"] = $"<new {uniqueName}>", ["displayName"] = displayName };
-                Out.Line($"  would create  {displayName}");
+                Out.Line($"  would create {displayName}  ({uniqueName})");
             }
             else
             {
@@ -504,26 +666,46 @@ sealed class Registrar(Options o)
         }
         else if (deleted is null)
         {
-            Out.Line($"  found    {displayName} ({app["appId"]})");
+            Out.Line($"  found    {(string?)app["displayName"]} ({app["appId"]})");
         }
 
         var body = properties(app);
         body["displayName"] = displayName;
-        if (app["id"] is not null)
+        try
         {
-            try
-            {
-                await WriteAsync(HttpMethod.Patch, $"/applications/{app["id"]}", body, $"update {displayName}", retry: 3);
-            }
-            catch (GraphException e) when (e.Message.Contains("identifierUris", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new GraphException($"{e.Message}\nThe tenant only accepts identifier URIs on a verified domain. Run again with " +
-                    "--identifier-uri-format \"api://{appId}\" (the default), \"api://{tenantId}/{solution}.{environment}\", or " +
-                    "\"https://<verified domain>/{solution}/{environment}\". The apps already created are reused.");
-            }
-            if (!o.WhatIf) app = (await _graph.SendAsync(HttpMethod.Get, $"/applications/{app["id"]}", retry: 3))!.AsObject();
+            app = await PatchAsync(app, body, displayName, retry: created ? 4 : 0);
+        }
+        catch (GraphException e) when (e.Message.Contains("identifierUris", StringComparison.OrdinalIgnoreCase))
+        {
+            if (identifierFallback is null)
+                throw new GraphException($"{e.Message}\nThe tenant only accepts identifier URIs on a verified domain or of the form api://{{appId}} " +
+                    "or api://{tenantId}/<name>: change --identifier-uri. The apps already created are reused.");
+            Out.Warn($"The tenant refuses the identifier URI {string.Join(", ", Strings(body["identifierUris"]).Except(Strings(app["identifierUris"])))} " +
+                $"of {displayName} ({e.Message.Split('\n')[0]}). It uses api://{app["appId"]}; the result gives the audiences the tokens carry.");
+            body = identifierFallback(app);
+            body["displayName"] = displayName;
+            app = await PatchAsync(app, body, displayName, retry: 3);
         }
         return (app, created);
+    }
+
+    // Sends only the properties that differ, and returns the app as Graph has it now.
+    async Task<JsonObject> PatchAsync(JsonObject app, JsonObject body, string name, int retry = 0)
+    {
+        var changes = body.Where(p => !Covers(app[p.Key], p.Value)).ToList();
+        if (changes.Count == 0)
+        {
+            Out.Line($"           {name}: up to date");
+            return app;
+        }
+        foreach (var (key, value) in changes)
+            foreach (var line in Describe(key, app[key], value))
+                Out.Line($"  {(o.WhatIf ? "would set" : "sets     ")} {line}");
+        if (o.WhatIf || app["id"] is null) return app;
+        var patch = new JsonObject();
+        foreach (var (key, value) in changes) patch[key] = value!.DeepClone();
+        await _graph.SendAsync(HttpMethod.Patch, $"/applications/{app["id"]}", patch, retry);
+        return (await _graph.SendAsync(HttpMethod.Get, $"/applications/{app["id"]}", retry: 3))!.AsObject();
     }
 
     async Task<string> EnsureServicePrincipalAsync(string appId, string name)
@@ -541,12 +723,27 @@ sealed class Registrar(Options o)
         return (string)sp["id"]!;
     }
 
-    async Task<string?> AddSecretAsync(JsonObject app)
+    // A new secret for a new (or restored) app or with --new-secret; otherwise the one of the previous result.
+    async Task<RegisteredSecret?> SecretAsync(Job job, JsonObject app, bool created, RegisteredClient? previous, string name)
     {
+        var appId = (string)app["appId"]!;
+        if (!created && !o.NewSecret)
+        {
+            if (previous?.Secret is { } kept && previous.ClientId == appId)
+            {
+                if (kept.Protection == SecretProtection.Plain && _certificate is not null) kept = Protect(kept.Value, kept.CreatedAt, kept.ExpiresAt);
+                Out.Line($"           {name}: keeps the client secret of the previous result{(kept.ExpiresAt is { } exp ? $", expires {exp:yyyy-MM-dd}" : "")}");
+                if (kept.ExpiresAt < DateTimeOffset.UtcNow.AddDays(30)) Out.Warn($"The client secret of {name} expires on {kept.ExpiresAt:yyyy-MM-dd}: run again with --new-secret.");
+                return kept;
+            }
+            Out.Warn($"{name}: its client secret is not in the previous result. Run again with --new-secret to add one, or put it in {Rel(job, job.ResultPath)} yourself.");
+            return null;
+        }
+
         if (app["id"] is null || o.WhatIf)
         {
-            Out.Line($"  would add a client secret to {app["displayName"]}");
-            return "<new secret>";
+            Out.Line($"  would add a client secret to {name}, valid {o.SecretMonths} months");
+            return new RegisteredSecret { Protection = _certificate is null ? SecretProtection.Plain : SecretProtection.Certificate, Value = "<new secret>" };
         }
         var cred = await _graph.SendAsync(HttpMethod.Post, $"/applications/{app["id"]}/addPassword", new JsonObject
         {
@@ -556,37 +753,53 @@ sealed class Registrar(Options o)
                 ["endDateTime"] = DateTime.UtcNow.AddMonths(o.SecretMonths).ToString("yyyy-MM-ddTHH:mm:ssZ"),
             },
         }, retry: 3);
-        Out.Line($"  added a client secret to {app["displayName"]}, valid {o.SecretMonths} months");
-        return (string?)cred?["secretText"];
+        var text = (string?)cred?["secretText"] ?? throw new GraphException($"Graph returned no secret for {name}.");
+        Out.Line($"  added a client secret to {name}, valid {o.SecretMonths} months");
+        return Protect(text, Date(cred?["startDateTime"]), Date(cred?["endDateTime"]));
     }
 
-    async Task GrantGraphConsentAsync(string gtwSpId, string gtwName)
+    // Plain without a certificate (Development only, checked before), else the Decrypt: value of the Arc4u decryptor.
+    RegisteredSecret Protect(string secret, DateTimeOffset? created, DateTimeOffset? expires) => _certificate is null
+        ? new RegisteredSecret { Protection = SecretProtection.Plain, Value = secret, CreatedAt = created, ExpiresAt = expires }
+        : new RegisteredSecret
+        {
+            Protection = SecretProtection.Certificate,
+            Value = RegistrationResultValidator.DecryptPrefix + _certificate.Encrypt(secret),
+            CertificateThumbprint = _certificate.Thumbprint,
+            CreatedAt = created,
+            ExpiresAt = expires,
+        };
+
+    async Task GrantGraphConsentAsync(string spId, string name)
     {
         var graphSp = (await _graph.FilterAsync("servicePrincipals", $"appId eq '{GraphAppId}'")).First();
         var graphSpId = (string)graphSp["id"]!;
-        var scopes = string.Join(' ', GraphScopes.Select(s => s.Name));
+        var wanted = GraphScopes.Select(s => s.Name).ToList();
         var grant = (await _graph.FilterAsync("oauth2PermissionGrants",
-            $"clientId eq '{gtwSpId}' and resourceId eq '{graphSpId}' and consentType eq 'AllPrincipals'")).FirstOrDefault();
+            $"clientId eq '{spId}' and resourceId eq '{graphSpId}' and consentType eq 'AllPrincipals'")).FirstOrDefault();
+        var current = ((string?)grant?["scope"] ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var scopes = string.Join(' ', current.Union(wanted, StringComparer.OrdinalIgnoreCase));
+        if (grant is not null && wanted.All(w => current.Contains(w, StringComparer.OrdinalIgnoreCase))) return;
         try
         {
             if (grant is not null)
-                await WriteAsync(HttpMethod.Patch, $"/oauth2PermissionGrants/{grant["id"]}", new JsonObject { ["scope"] = scopes }, $"grant admin consent to {gtwName}: {scopes}");
+                await WriteAsync(HttpMethod.Patch, $"/oauth2PermissionGrants/{grant["id"]}", new JsonObject { ["scope"] = scopes }, $"grant admin consent to {name}: {scopes}");
             else
                 await WriteAsync(HttpMethod.Post, "/oauth2PermissionGrants", new JsonObject
                 {
-                    ["clientId"] = gtwSpId,
+                    ["clientId"] = spId,
                     ["consentType"] = "AllPrincipals",
                     ["resourceId"] = graphSpId,
                     ["scope"] = scopes,
-                }, $"grant admin consent to {gtwName}: {scopes}");
+                }, $"grant admin consent to {name}: {scopes}");
         }
         catch (GraphException e)
         {
-            Out.Warn($"Admin consent for {gtwName} failed ({e.Message}). Grant it in the portal: App registrations > {gtwName} > API permissions > Grant admin consent.");
+            Out.Warn($"Admin consent for {name} failed ({e.Message}). Grant it in the portal: App registrations > {name} > API permissions > Grant admin consent.");
         }
     }
 
-    async Task GrantRoleAsync(string clientSpId, string apiSpId, string roleId, string clientName, string apiName)
+    async Task GrantRoleAsync(string clientSpId, string apiSpId, string roleId, string role, string clientName, string apiName)
     {
         var assignments = await _graph.SendAsync(HttpMethod.Get, $"/servicePrincipals/{clientSpId}/appRoleAssignments", retry: 3);
         if (Objects(assignments?["value"]).Any(a => (string?)a["resourceId"] == apiSpId && (string?)a["appRoleId"] == roleId)) return;
@@ -597,11 +810,11 @@ sealed class Registrar(Options o)
                 ["principalId"] = clientSpId,
                 ["resourceId"] = apiSpId,
                 ["appRoleId"] = roleId,
-            }, $"grant {RoleValue} of {apiName} to {clientName}", retry: 3);
+            }, $"grant the role {role} of {apiName} to {clientName}", retry: 3);
         }
         catch (GraphException e)
         {
-            Out.Warn($"Granting {RoleValue} to {clientName} failed ({e.Message}). An administrator can grant it in the portal: App registrations > {clientName} > API permissions > Grant admin consent.");
+            Out.Warn($"Granting {role} to {clientName} failed ({e.Message}). An administrator can grant it in the portal: App registrations > {clientName} > API permissions > Grant admin consent.");
         }
     }
 
@@ -612,150 +825,91 @@ sealed class Registrar(Options o)
             Out.Line($"  would {what}");
             return;
         }
+        Out.Line($"  {what}");
         await _graph.SendAsync(method, path, body, retry);
     }
 
-    #region Settings
+    #region Result and report
 
-    void UpdateSettings(Result r, Host gtw, List<Host> services)
+    async Task SaveResultAsync(Job job)
     {
-        foreach (var host in services.Prepend(gtw))
+        var errors = RegistrationResultValidator.Validate(job.Result, job.Manifest);
+        if (o.WhatIf) return;
+        if (errors.Count > 0)
+            throw new RegistrationException($"The result of {job.Manifest.Environment} is not valid, it was not written:\n  {string.Join("\n  ", errors)}");
+        await RegistrationJson.SaveResultAsync(job.ResultPath, job.Result);
+        Out.Line($"  wrote    {Rel(job, job.ResultPath)}");
+
+        if (SecretsOf(job.Result).Any(s => s.Protection == SecretProtection.Plain))
         {
-            if (!host.Files.TryGetValue(r.Environment, out var path))
-            {
-                Out.Warn($"{host.Name} has no appsettings.{r.Environment}.json.");
-                continue;
-            }
-            var file = SettingsFile.Load(path);
-            var edit = new Edits();
-            var auth = file.Root["Authentication"]!.AsObject();
-
-            var authority = Obj(auth, "DefaultAuthority");
-            var oldAuthority = (string?)authority["Url"];
-            edit.Set(authority, "Url", r.Authority, "Authentication.DefaultAuthority.Url");
-            // Always written: without it the metadata of Url is the v1 one, whose issuer (sts.windows.net) is not the
-            // issuer of the v2 tokens.
-            edit.Set(authority, "MetaDataAddress", r.MetadataAddress, "Authentication.DefaultAuthority.MetaDataAddress");
-
-            var oauth2 = Obj(auth, "OAuth2.Settings");
-            edit.Set(oauth2, "Audiences", Array([r.Audience]), "Authentication.OAuth2.Settings.Audiences");
-            edit.Set(oauth2, "Scopes", Array([r.Scope]), "Authentication.OAuth2.Settings.Scopes");
-            edit.Set(auth, "ClaimsIdentifier", Array(EntraClaimsIdentifier), "Authentication.ClaimsIdentifier");
-
-            if (host.IsGtw)
-            {
-                var openId = Obj(auth, "OpenId.Settings");
-                edit.Set(openId, "ClientId", r.GtwClientId, "Authentication.OpenId.Settings.ClientId");
-                edit.Set(Obj(openId, "TokenEndpoint"), "resource", r.IdentifierUri, "Authentication.OpenId.Settings.TokenEndpoint.resource");
-                edit.Set(openId, "Audiences", Array([r.Audience]), "Authentication.OpenId.Settings.Audiences");
-                edit.Set(openId, "Scopes", Array(["openid", "profile", "offline_access", r.Scope]), "Authentication.OpenId.Settings.Scopes");
-                if (o.WriteSecrets && r.GtwSecret is not null)
-                    edit.Set(openId, "ClientSecret", r.GtwSecret, "Authentication.OpenId.Settings.ClientSecret", secret: true);
-                UpdateCsp(file.Root, oldAuthority, edit);
-            }
-
-            if (auth["ClientTokens"]?["Service"] is JsonObject service && r.ServiceClientId is not null)
-            {
-                edit.Set(service, "Scopes", Array([$"{r.IdentifierUri}/.default"]), "Authentication.ClientTokens.Service.Scopes");
-                var settings = Obj(service, "Settings");
-                edit.Set(settings, "ClientId", r.ServiceClientId, "Authentication.ClientTokens.Service.Settings.ClientId");
-                edit.Set(settings, "resource", r.IdentifierUri, "Authentication.ClientTokens.Service.Settings.resource");
-                if (o.WriteSecrets && r.ServiceClientSecret is not null)
-                    edit.Set(settings, "ClientSecret", r.ServiceClientSecret, "Authentication.ClientTokens.Service.Settings.ClientSecret", secret: true);
-            }
-
-            var rel = Path.GetRelativePath(Path.GetFullPath(o.SolutionPath!), path);
-            if (edit.Changes.Count == 0)
-            {
-                Out.Line($"  {rel}: up to date");
-                continue;
-            }
-            Out.Line($"  {rel}");
-            foreach (var c in edit.Changes) Out.Line($"    {c}");
-            if (o.WhatIf) continue;
-            if (file.HadComments) Out.Warn($"{rel} had comments; they were removed when the file was written.");
-            file.Save();
-            r.UpdatedFiles.Add(rel);
+            var gitignore = Path.Combine(job.Root, ".gitignore");
+            var ignored = File.Exists(gitignore) && File.ReadAllLines(gitignore).Any(l => l.Contains("registration.result.json", StringComparison.OrdinalIgnoreCase));
+            if (!ignored)
+                Out.Warn($"{Rel(job, job.ResultPath)} holds a secret in clear and the solution .gitignore does not exclude it: add " +
+                    $"{RegistrationFiles.Folder}/*.{RegistrationResultValidator.DevelopmentEnvironment}.*.registration.result.json to it.");
         }
     }
 
-    // The browser of the Gtw talks to the identity provider: point the Csp entries of the old one to Entra ID.
-    static void UpdateCsp(JsonObject root, string? oldAuthority, Edits edit)
+    void Report(Job job)
     {
-        if (root["Csp"] is not JsonObject csp ||
-            !Uri.TryCreate(oldAuthority, UriKind.Absolute, out var old) ||
-            old.Host.Equals("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase)) return;
-        var oldOrigin = old.GetLeftPart(UriPartial.Authority);
-        foreach (var (key, value) in csp.ToList())
+        var r = job.Result;
+        var m = job.Manifest;
+        Out.Line("");
+        Out.Line($"== {m.Environment}  {(o.WhatIf ? "(would be written to " : "(")}{Rel(job, job.ResultPath)})");
+        Out.Line($"  Authority                {r.Authority.Url}");
+        Out.Line($"  API app id               {job.ApiAppId}");
+        Out.Line($"  API identifier URI       {job.IdentifierUri}{(o.WhatIf && Placeholder(job.ApiAppId) && o.IdentifierUriFormat is null ? "   (api://<app id> if the tenant refuses it)" : "")}");
+        Out.Line($"  OAuth2 audiences         {string.Join(", ", r.OAuth2.Audiences)}");
+        if (m.OAuth2.Scopes.Count > 0) Out.Line($"  OAuth2 scopes            {string.Join(", ", m.OAuth2.Scopes.Select(s => $"{job.IdentifierUri}/{s.Name}"))}");
+        if (m.OAuth2.Roles.Count > 0) Out.Line($"  OAuth2 roles             {string.Join(", ", m.OAuth2.Roles.Select(s => s.Name))}");
+        foreach (var (key, c) in r.OpenIdConnect)
         {
-            if (value is not JsonValue v || !v.TryGetValue<string>(out var text)) continue;
-            var items = text.Split(',', StringSplitOptions.TrimEntries)
-                .Select(i => i.StartsWith(oldOrigin, StringComparison.OrdinalIgnoreCase) ? "https://login.microsoftonline.com" : i)
-                .Distinct(StringComparer.OrdinalIgnoreCase);
-            edit.Set(csp, key, string.Join(',', items), $"Csp.{key}");
+            Out.Line($"  OpenIdConnect.{key}");
+            Out.Line($"    ClientId               {c.ClientId}");
+            Out.Line($"    Secret                 {ShowSecret(c.Secret, m.OpenIdConnect[key].Secret, DefaultSecret(m.OpenIdConnect[key], key))}");
+        }
+        foreach (var (key, c) in r.ClientCredentials)
+        {
+            Out.Line($"  ClientCredentials.{key}");
+            Out.Line($"    ClientId               {c.ClientId}");
+            Out.Line($"    Scope                  {job.IdentifierUri}/.default");
+            Out.Line($"    Secret                 {ShowSecret(c.Secret, m.ClientCredentials[key].Secret, DefaultSecret(key))}");
         }
     }
 
-    static JsonObject Obj(JsonObject parent, string key)
+    static string ShowSecret(RegisteredSecret? s, SecretDestination? destination, SecretDestination fallback)
     {
-        if (parent[key] is JsonObject child) return child;
-        child = [];
-        parent[key] = child;
-        return child;
+        if (s is null) return "none (use --new-secret)";
+        var d = destination ?? fallback;
+        var where = d.Store == SecretStore.Display ? "" : $"  -> {d.Store} {d.Key}";
+        var expires = s.ExpiresAt is { } e ? $", expires {e:yyyy-MM-dd}" : "";
+        return $"{Mask(s.Value)}  ({s.Protection}{expires}){where}";
     }
+
+    // Never the whole secret on the console: its first characters only. The result file holds it.
+    static string Mask(string value)
+    {
+        if (value.StartsWith('<')) return value;
+        if (value.StartsWith(RegistrationResultValidator.DecryptPrefix, StringComparison.Ordinal))
+            return value[..Math.Min(value.Length, RegistrationResultValidator.DecryptPrefix.Length + 6)] + "...";
+        return value[..Math.Min(4, value.Length / 4)] + new string('*', 8) + $" ({value.Length} characters)";
+    }
+
+    static IEnumerable<RegisteredSecret> SecretsOf(RegistrationResult? r) => r is null ? [] :
+        r.OpenIdConnect.Values.Concat(r.ClientCredentials.Values).Select(c => c.Secret).OfType<RegisteredSecret>();
+
+    static SecretDestination DefaultSecret(OpenIdConnectClient _, string __) => new() { Store = SecretStore.UserSecrets, Key = "Authentication:OpenId.Settings:ClientSecret" };
+    static SecretDestination DefaultSecret(string clientToken) => new() { Store = SecretStore.UserSecrets, Key = $"Authentication:ClientTokens:{clientToken}:Settings:ClientSecret" };
 
     #endregion
 
-    void Report(List<Result> results)
-    {
-        Out.Line("");
-        Out.Line("Values for the settings");
-        foreach (var r in results)
-        {
-            Out.Line("");
-            Out.Line($"== {r.Environment}");
-            Out.Line("  Gtw and services");
-            Out.Line($"    DefaultAuthority.Url               {r.Authority}");
-            Out.Line($"    DefaultAuthority.MetaDataAddress   {r.MetadataAddress}");
-            Out.Line($"    OAuth2.Settings.Audiences          {r.Audience}   (app id of the API: aud of v2 tokens)");
-            Out.Line($"    API identifier URI                 {r.IdentifierUri}");
-            Out.Line($"    OAuth2.Settings.Scopes             {r.Scope}");
-            Out.Line("  Gtw (OpenId.Settings)");
-            Out.Line($"    ClientId                           {r.GtwClientId}");
-            Out.Line($"    Redirect URIs                      {string.Join(", ", r.RedirectUris)}");
-            Out.Line(r.GtwSecret is not null
-                ? $"    ClientSecret                       {r.GtwSecret}   (encrypt it: Decrypt:<value>)"
-                : "    ClientSecret                       unchanged (use --new-secret for a new one)");
-            if (r.ServiceClientId is not null)
-            {
-                Out.Line("  Services (ClientTokens.Service, client credentials)");
-                Out.Line($"    Scopes                             {r.IdentifierUri}/.default");
-                Out.Line($"    Settings.resource                  {r.IdentifierUri}");
-                Out.Line($"    Settings.ClientId                  {r.ServiceClientId}");
-                Out.Line(r.ServiceClientSecret is not null
-                    ? $"    Settings.ClientSecret              {r.ServiceClientSecret}   (encrypt it: Decrypt:<value>)"
-                    : "    Settings.ClientSecret              unchanged (use --new-secret for a new one)");
-            }
-        }
-
-        if (o.WhatIf) return;
-        if (results.Any(r => r.GtwSecret is not null || r.ServiceClientSecret is not null))
-        {
-            Out.Warn(o.WriteSecrets
-                ? "The new client secrets are in clear text in the settings files: encrypt them (Decrypt:<value>) before you commit."
-                : "The client secrets are shown only now: store them in a safe place, encrypt them for the settings, and never commit them.");
-        }
-        if (o.OutFile is not null)
-        {
-            var json = new JsonArray([.. results.Select(r => (JsonNode)r.ToJson())]);
-            File.WriteAllText(o.OutFile, json.ToJsonString(SettingsFile.WriteOptions("\n")), new UTF8Encoding(false));
-            Out.Warn($"{o.OutFile} holds the client secrets: keep it out of any repository.");
-        }
-    }
+    static string Rel(Job job, string path) => Path.GetRelativePath(job.Root, path);
 
     #region Json helpers
 
     static bool Placeholder(string id) => id.StartsWith('<');
+
+    static DateTimeOffset? Date(JsonNode? node) => DateTimeOffset.TryParse((string?)node, out var d) ? d : null;
 
     static IEnumerable<JsonObject> Objects(JsonNode? array) => array is JsonArray a ? a.OfType<JsonObject>() : [];
 
@@ -764,106 +918,71 @@ sealed class Registrar(Options o)
 
     static JsonArray Array(IEnumerable<string> items) => new([.. items.Select(i => (JsonNode)JsonValue.Create(i))]);
 
-    // Keeps the items of a collection that this script does not manage, then adds ours.
-    static JsonArray Merge(JsonNode? existing, string key, string[] managed, JsonObject[] ours)
+    // The strings already there, then the missing ones: nothing is removed.
+    static JsonArray Union(JsonNode? existing, IEnumerable<string> items) => Array(Strings(existing).Concat(items).Distinct(StringComparer.Ordinal));
+
+    // Adds the missing permissions to requiredResourceAccess, keeping every other one.
+    static JsonArray AddAccess(JsonNode? existing, IEnumerable<(string Resource, IEnumerable<(string Id, string Type)> Items)> wanted)
     {
-        var result = new JsonArray();
-        foreach (var item in Objects(existing))
-            if (!managed.Contains((string?)item[key] ?? "", StringComparer.OrdinalIgnoreCase)) result.Add(item.DeepClone());
-        foreach (var item in ours) result.Add(item.Parent is null ? item : item.DeepClone());
-        return result;
+        var list = Objects(existing).Select(e => e.DeepClone().AsObject()).ToList();
+        foreach (var (resource, items) in wanted)
+        {
+            var entry = list.FirstOrDefault(e => string.Equals((string?)e["resourceAppId"], resource, StringComparison.OrdinalIgnoreCase));
+            if (entry is null) list.Add(entry = new JsonObject { ["resourceAppId"] = resource, ["resourceAccess"] = new JsonArray() });
+            var access = entry["resourceAccess"] as JsonArray ?? [];
+            foreach (var (id, type) in items)
+                if (!Objects(access).Any(a => (string?)a["id"] == id && (string?)a["type"] == type))
+                    access.Add(new JsonObject { ["id"] = id, ["type"] = type });
+            entry["resourceAccess"] = access;
+        }
+        return new JsonArray([.. list]);
     }
 
-    #endregion
-}
-
-sealed record Result(
-    string Environment, string TenantId, string Authority, string MetadataAddress, string IdentifierUri, string Audience, string Scope,
-    string GtwClientId, string? GtwSecret, string[] RedirectUris, string? ServiceClientId, string? ServiceClientSecret)
-{
-    public List<string> UpdatedFiles { get; } = [];
-
-    public JsonObject ToJson() => new()
+    // True when what Graph has already holds the wanted value: an object only for the properties we send.
+    static bool Covers(JsonNode? current, JsonNode? wanted) => wanted switch
     {
-        ["Environment"] = Environment,
-        ["TenantId"] = TenantId,
-        ["openid_authority"] = Authority,
-        ["ida_metadataaddress"] = MetadataAddress,
-        ["IdentifierUri"] = IdentifierUri,
-        ["oauth2_audiences"] = Audience,
-        ["oauth2_scopes"] = Scope,
-        ["openid_clientid"] = GtwClientId,
-        ["GtwClientSecret"] = GtwSecret,
-        ["GtwRedirectUris"] = new JsonArray([.. RedirectUris.Select(u => (JsonNode)JsonValue.Create(u))]),
-        ["ServiceClientId"] = ServiceClientId,
-        ["ServiceClientSecret"] = ServiceClientSecret,
-        ["ServiceScope"] = $"{IdentifierUri}/.default",
-        ["UpdatedFiles"] = new JsonArray([.. UpdatedFiles.Select(f => (JsonNode)JsonValue.Create(f))]),
+        JsonObject w => current is JsonObject c && w.All(p => Covers(c[p.Key], p.Value)),
+        JsonArray w => current is JsonArray c && c.Count == w.Count && w.Zip(c).All(p => Covers(p.Second, p.First)),
+        _ => JsonNode.DeepEquals(current, wanted),
     };
+
+    static IEnumerable<string> Describe(string path, JsonNode? current, JsonNode? wanted)
+    {
+        if (Covers(current, wanted)) yield break;
+        if (wanted is JsonObject w && current is JsonObject or null)
+        {
+            var c = current as JsonObject ?? [];
+            foreach (var (key, value) in w)
+                foreach (var line in Describe($"{path}.{key}", c[key], value))
+                    yield return line;
+            yield break;
+        }
+        if (wanted is JsonArray items)
+        {
+            var old = current as JsonArray ?? [];
+            var labels = items.Where(i => !old.Any(x => Covers(x, i)))
+                .Select(i => (old.Any(x => x?["id"] is not null && JsonNode.DeepEquals(x["id"], i?["id"])) ? "~" : "+") + Label(i));
+            yield return $"{path}: {string.Join(", ", labels)}";
+            yield break;
+        }
+        yield return $"{path}: {Json.Show(current)} -> {Json.Show(wanted)}";
+    }
+
+    static string Label(JsonNode? item) => item switch
+    {
+        JsonValue v when v.TryGetValue<string>(out var s) => s,
+        JsonObject o => (string?)o["value"] ?? (string?)o["appId"] ?? (string?)o["resourceAppId"] ?? (string?)o["id"] ?? Json.Show(o),
+        _ => Json.Show(item),
+    };
+
+    #endregion
 }
 
 sealed class RegistrationException(string message) : Exception(message);
 
 #endregion
 
-#region Solution hosts and settings files
-
-sealed partial class Host
-{
-    public required string Name { get; init; }
-    public required string ProjectDir { get; init; }
-    public Dictionary<string, string> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public bool IsGtw { get; set; }
-    public bool HasClientTokens { get; set; }
-
-    [GeneratedRegex(@"^appsettings\.(?<env>[A-Za-z][A-Za-z0-9]*)\.json$", RegexOptions.IgnoreCase)]
-    private static partial Regex EnvironmentFile();
-
-    static readonly HashSet<string> SkipDirs = new(StringComparer.OrdinalIgnoreCase) { "bin", "obj", "node_modules", ".git", ".vs", ".idea" };
-
-    // The hosts of the solution: the folders with appsettings.<Environment>.json files that have an Authentication section.
-    public static List<Host> Discover(string root)
-    {
-        var hosts = new Dictionary<string, Host>(StringComparer.Ordinal);
-        foreach (var path in Enumerate(root))
-        {
-            var match = EnvironmentFile().Match(Path.GetFileName(path));
-            if (!match.Success) continue;
-            JsonObject? auth;
-            try
-            {
-                auth = SettingsFile.Load(path).Root["Authentication"] as JsonObject;
-            }
-            catch (JsonException e)
-            {
-                Out.Warn($"Skipped {path}: {e.Message}");
-                continue;
-            }
-            if (auth is null) continue;
-
-            var dir = Path.GetDirectoryName(path)!;
-            if (!hosts.TryGetValue(dir, out var host))
-            {
-                var projectDir = Path.GetFileName(dir).Equals("Configs", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(dir)! : dir;
-                host = new Host { Name = Path.GetFileName(projectDir), ProjectDir = projectDir };
-                hosts[dir] = host;
-            }
-            host.Files[match.Groups["env"].Value] = path;
-            host.IsGtw |= auth["OpenId.Settings"] is JsonObject;
-            host.HasClientTokens |= auth["ClientTokens"]?["Service"] is JsonObject;
-        }
-        if (hosts.Count == 0) throw new RegistrationException($"No appsettings.<Environment>.json with an Authentication section in {root}.");
-        return [.. hosts.Values.OrderBy(h => h.Name, StringComparer.OrdinalIgnoreCase)];
-    }
-
-    static IEnumerable<string> Enumerate(string dir)
-    {
-        foreach (var file in Directory.EnumerateFiles(dir, "appsettings.*.json")) yield return file;
-        foreach (var sub in Directory.EnumerateDirectories(dir))
-            if (!SkipDirs.Contains(Path.GetFileName(sub)))
-                foreach (var file in Enumerate(sub)) yield return file;
-    }
-}
+#region Helpers
 
 sealed class EnvironmentOrder : IComparer<string>
 {
@@ -878,84 +997,15 @@ sealed class EnvironmentOrder : IComparer<string>
     }
 }
 
-// A JSON settings file, written back with its encoding, line endings and final newline.
-sealed class SettingsFile
+static class Json
 {
-    public required string Path { get; init; }
-    public required JsonObject Root { get; init; }
-    public bool HadComments { get; private init; }
-    bool _bom;
-    string _newLine = "\n";
-    bool _finalNewLine;
+    static readonly JsonSerializerOptions Compact = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    public static SettingsFile Load(string path)
-    {
-        var bytes = File.ReadAllBytes(path);
-        var bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-        var json = bom ? bytes.AsSpan(3) : bytes.AsSpan();
-        var text = Encoding.UTF8.GetString(json);
-
-        var hadComments = false;
-        var reader = new Utf8JsonReader(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Allow, AllowTrailingCommas = true });
-        while (reader.Read())
-            if (reader.TokenType == JsonTokenType.Comment) { hadComments = true; break; }
-
-        var root = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
-            ?? throw new JsonException($"{path} is not a JSON object.");
-        return new SettingsFile
-        {
-            Path = path,
-            Root = root,
-            HadComments = hadComments,
-            _bom = bom,
-            _newLine = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n",
-            _finalNewLine = text.EndsWith('\n'),
-        };
-    }
-
-    public static JsonSerializerOptions WriteOptions(string newLine) => new()
-    {
-        WriteIndented = true,
-        IndentSize = 2,
-        NewLine = newLine,
-        // Keeps "Decrypt:" values, URLs and non-ASCII text as they are (no + for '+').
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
-
-    public void Save()
-    {
-        var text = Root.ToJsonString(WriteOptions(_newLine));
-        if (_finalNewLine) text += _newLine;
-        File.WriteAllText(Path, text, new UTF8Encoding(_bom));
-    }
-}
-
-sealed class Edits
-{
-    public List<string> Changes { get; } = [];
-
-    public void Set(JsonObject parent, string key, JsonNode value, string path, bool secret = false)
-    {
-        var old = parent[key];
-        if (JsonNode.DeepEquals(old, value)) return;
-        Changes.Add($"{path}: {(secret ? "***" : Show(old))} -> {(secret ? "<new secret>" : Show(value))}");
-        parent[key] = value;
-    }
-
-    static string Show(JsonNode? node)
+    public static string Show(JsonNode? node)
     {
         if (node is null) return "(none)";
-        var text = node.ToJsonString(SettingsFile.WriteOptions("\n").With(o => o.WriteIndented = false));
+        var text = node.ToJsonString(Compact);
         return text.Length > 120 ? text[..117] + "..." : text;
-    }
-}
-
-static class OptionsExtensions
-{
-    public static JsonSerializerOptions With(this JsonSerializerOptions options, Action<JsonSerializerOptions> change)
-    {
-        change(options);
-        return options;
     }
 }
 

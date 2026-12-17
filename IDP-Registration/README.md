@@ -36,7 +36,7 @@ flowchart LR
     manifest["OAuth2/&lt;Sol&gt;.&lt;Env&gt;.registration.json<br/>WHAT the solution needs"]
     provider["Registration tool<br/>chosen by the company<br/>HOW one IDP creates it"]
     idp["IDP<br/>Entra ID, Logto, Auth0, Keycloak"]
-    result["OAuth2/&lt;Sol&gt;.&lt;Env&gt;.registration.result.json<br/>ids the IDP assigned, secrets"]
+    result["OAuth2/&lt;Sol&gt;.&lt;Env&gt;.&lt;Provider&gt;.registration.result.json<br/>ids the IDP assigned, secrets"]
     hosts["appsettings.&lt;Env&gt;.json<br/>of the hosts"]
 
     cli -- "writes and grows" --> manifest
@@ -61,13 +61,20 @@ never in clear (section 5).
 
 ## 2. Files
 
-All files are in the `OAuth2` folder of the solution, one manifest and one result per environment of the company
-configuration (`RegistrationFiles` gives the names in code).
+All files are in the `OAuth2` folder of the solution: one manifest per environment of the company configuration, and
+one result per environment and IDP the manifest was applied to (`RegistrationFiles` gives the names in code).
 
 | File | Written by | Contains |
 |---|---|---|
 | `OAuth2/<Solution>.<Environment>.registration.json` | the CLI | the manifest (section 3) |
-| `OAuth2/<Solution>.<Environment>.registration.result.json` | the registration tool (section 7) | the result (section 5) |
+| `OAuth2/<Solution>.<Environment>.<Provider>.registration.result.json` | the registration tool (section 7) | the result (section 5) |
+
+`<Provider>` is the `Provider` of the result, the STS name of the company configuration, for example
+`MySol.Development.EntraId.registration.result.json`. It says which IDP the client ids and secrets belong to, so a
+solution that moves to another IDP, or tries two, keeps one result per IDP side by side. It starts with a letter or
+digit and contains only letters, digits, `_` or `-` (no dot, so the name stays unambiguous).
+`RegistrationFiles.ResultFileName(solution, environment, provider)` builds the name, and
+`RegistrationFiles.FindResultFiles(folder, solution, environment)` lists the results of an environment by provider.
 
 The files are JSON. Property names are written in PascalCase, like the `appsettings` files. They are read ignoring
 case, and comments and trailing commas are accepted, so a hand-edited file still loads. Map keys (`gtw`, `Service`)
@@ -265,7 +272,7 @@ secrets. The keys of `OpenIdConnect` and `ClientCredentials` are the keys of the
 | `$schema` | string | no | Reference to the schema, for editor support: `https://raw.githubusercontent.com/Arc4u-org/Blueprint/refs/heads/release/2026.1/IDP-Registration/schemas/registration-result/v1.json`. |
 | `Version` | integer | yes | Always `1`. |
 | `Solution`, `Environment` | string | yes | Copied from the manifest. |
-| `Provider` | string | yes | The IDP the registration was done in, as the STS name of the company configuration. |
+| `Provider` | string | yes | The IDP the registration was done in, as the STS name of the company configuration. It is also in the file name (section 2), so it takes only letters, digits, `_` and `-`. |
 | `RegisteredAt` | date-time | yes | When the manifest was applied. |
 | `Authority.Url` | URI | yes | The authority the tokens are issued by. |
 | `Authority.MetadataAddress` | URI | no | The discovery document, when it is not `<Url>/.well-known/openid-configuration`. |
@@ -300,7 +307,7 @@ The thumbprint lets the CLI check that the value was encrypted for the certifica
 Handling the file:
 
 - A result with a `Plain` secret is a secret itself. Do not commit it: add
-  `OAuth2/*.Development.registration.result.json` to the solution `.gitignore`.
+  `OAuth2/*.Development.*.registration.result.json` to the solution `.gitignore`.
 - The infrastructure team keeps the result of each environment in a secure, backed-up store (a vault, a protected
   share). Losing it does not lose access: the secret can be rotated in the IDP and a new result written.
 
@@ -311,6 +318,7 @@ Handling the file:
 | Rule | Where |
 |---|---|
 | `Version` is `1`; `Solution`, `Environment` and `Provider` are not empty. | root |
+| `Provider` starts with a letter or digit and contains only letters, digits, `_` or `-`. | `Provider` |
 | `Authority.Url` is an absolute https URI (http only on a loopback address). | `Authority` |
 | At least one non-empty audience. | `OAuth2.Audiences` |
 | `ClientId` is not empty. | each client |
@@ -409,7 +417,7 @@ using Arc4u.IdpRegistration;
 | `RegistrationResult`, `RegisteredAuthority`, `RegisteredApi`, `RegisteredClient`, `RegisteredSecret` | the result |
 | `RegistrationJson` | read and write both files (source-generated, Native AOT and trimming safe) |
 | `RegistrationManifestValidator`, `RegistrationResultValidator` | the rules of sections 4 and 5 |
-| `RegistrationFiles` | the file names (`<Solution>.<Environment>.registration.json`, `.registration.result.json`) |
+| `RegistrationFiles` | the file names (`<Solution>.<Environment>.registration.json`, `<Solution>.<Environment>.<Provider>.registration.result.json`) and `FindResultFiles` |
 | `RegistrationSchemas` | the JSON Schemas, embedded |
 
 The package targets `net10.0` and `net11.0`. Its major version follows the schema `Version`: package 1.x reads and

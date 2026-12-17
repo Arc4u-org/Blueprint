@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Arc4u-org/Blueprint/refs/heads/release/2026.1/IDP-Registration/schemas/registration-result/v1.json",
   "title": "Arc4u IDP registration result",
-  "description": "What a registration tool created in the IDP for one manifest: the identifiers the IDP assigned and the client secrets. Written as OAuth2/<Solution>.<Environment>.registration.result.json. Can be produced by another team (e.g. infrastructure for Staging and Production) and must be kept in a secure, backed-up place. Outside Development a secret is encrypted for the hosts (Certificate) or a vault reference (Reference), never in clear. See the IDP-Registration README.",
+  "description": "What a registration tool created in the IDP for one manifest: the identifiers the IDP assigned and the client secrets. Written as OAuth2/<Solution>.<Environment>.<Provider>.registration.result.json. Can be produced by another team (e.g. infrastructure for Staging and Production) and must be kept in a secure, backed-up place. Outside Development a secret is encrypted for the hosts (Certificate) or a vault reference (Reference), never in clear. See the IDP-Registration README.",
   "type": "object",
   "required": [ "Version", "Solution", "Environment", "Provider", "RegisteredAt", "Authority", "OAuth2" ],
   "additionalProperties": false,
@@ -18,9 +18,9 @@
     "Solution": { "type": "string", "minLength": 1 },
     "Environment": { "type": "string", "minLength": 1 },
     "Provider": {
-      "description": "The IDP the registration was done in, as the STS name of the company configuration (e.g. Keycloak).",
+      "description": "The IDP the registration was done in, as the STS name of the company configuration (e.g. EntraId, Keycloak). Also part of the file name.",
       "type": "string",
-      "minLength": 1
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
     },
     "RegisteredAt": {
       "description": "When the manifest was applied.",

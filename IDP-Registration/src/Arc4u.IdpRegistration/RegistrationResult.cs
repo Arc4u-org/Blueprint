@@ -8,7 +8,7 @@ namespace Arc4u.IdpRegistration;
 /// <summary>
 /// What a registration created in the IDP for one <see cref="RegistrationManifest"/>: the identifiers the IDP
 /// assigned and the client secrets, which the CLI writes into the appsettings of the hosts. Written next to the
-/// manifest (<c>OAuth2/&lt;Solution&gt;.&lt;Environment&gt;.registration.result.json</c>).
+/// manifest (<c>OAuth2/&lt;Solution&gt;.&lt;Environment&gt;.&lt;Provider&gt;.registration.result.json</c>).
 /// <para>
 /// The registration of an environment can be done by another team than the one that develops the solution (an
 /// infrastructure team for Staging and Production): the result is what it gives back. Because it can carry the

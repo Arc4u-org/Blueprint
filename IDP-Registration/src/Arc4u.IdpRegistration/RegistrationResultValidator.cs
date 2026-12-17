@@ -40,6 +40,10 @@ public static partial class RegistrationResultValidator
         Required(errors, "Solution", result.Solution);
         Required(errors, "Environment", result.Environment);
         Required(errors, "Provider", result.Provider);
+        if (!string.IsNullOrWhiteSpace(result.Provider) && !RegistrationFiles.IsValidProvider(result.Provider))
+        {
+            errors.Add($"Provider: '{result.Provider}' must start with a letter or digit and contain only letters, digits, '_' or '-': it is part of the result file name.");
+        }
 
         if (!Uri.TryCreate(result.Authority?.Url, UriKind.Absolute, out var authority)
             || (authority.Scheme != Uri.UriSchemeHttps && !(authority.Scheme == Uri.UriSchemeHttp && authority.IsLoopback)))

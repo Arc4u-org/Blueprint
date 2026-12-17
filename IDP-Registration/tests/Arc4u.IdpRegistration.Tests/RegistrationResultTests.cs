@@ -143,6 +143,66 @@ public class RegistrationResultTests
     }
 
     [Fact]
+    public void ResultFileName_HasTheProvider()
+    {
+        Assert.Equal("MySol.Development.EntraId.registration.result.json", RegistrationFiles.ResultFileName("MySol", "Development", "EntraId"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Entra Id")]
+    [InlineData("Entra.Id")]
+    [InlineData("-EntraId")]
+    public void ResultFileName_RefusesAnInvalidProvider(string provider)
+    {
+        Assert.Throws<ArgumentException>(() => RegistrationFiles.ResultFileName("MySol", "Development", provider));
+    }
+
+    [Fact]
+    public void InvalidProvider_IsReported()
+    {
+        var result = Result();
+        result.Provider = "Entra.Id";
+
+        Assert.Contains(RegistrationResultValidator.Validate(result), e => e.StartsWith("Provider:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FindResultFiles_FindsEveryProvider()
+    {
+        var folder = Directory.CreateTempSubdirectory("idp-registration-").FullName;
+        try
+        {
+            foreach (var name in new[]
+            {
+                "MySol.Development.EntraId.registration.result.json",
+                "MySol.Development.Keycloak.registration.result.json",
+                "MySol.Development.registration.json",          // the manifest
+                "MySol.Staging.EntraId.registration.result.json", // another environment
+                "MySol.Development.Bad.Name.registration.result.json",
+            })
+            {
+                File.WriteAllText(Path.Combine(folder, name), "{}");
+            }
+
+            var files = RegistrationFiles.FindResultFiles(folder, "MySol", "Development");
+
+            Assert.Equal(["EntraId", "Keycloak"], files.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal(Path.Combine(folder, "MySol.Development.EntraId.registration.result.json"), files["entraid"]);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FindResultFiles_MissingFolder_IsEmpty()
+    {
+        Assert.Empty(RegistrationFiles.FindResultFiles(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()), "MySol", "Development"));
+    }
+
+    [Fact]
     public void Schema_ProtectionMatchesModel()
     {
         var root = JsonNode.Parse(RegistrationSchemas.ResultV1)!;

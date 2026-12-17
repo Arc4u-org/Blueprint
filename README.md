@@ -119,7 +119,7 @@ caching and build files. Blueprint combines it with its own code templates when 
    ```
 
 7. Register the applications in your identity provider. For Entra ID, two scripts next to the packs create, per
-   environment, the same registrations, with the [Azure CLI](https://learn.microsoft.com/cli/azure/) sign-in:
+   environment, these registrations (`Register-EntraId.cs` from the solution's registration manifests), with the [Azure CLI](https://learn.microsoft.com/cli/azure/) sign-in:
 
    | Registration | Role | Settings it feeds |
    |---|---|---|
@@ -128,41 +128,67 @@ caching and build files. Blueprint combines it with its own code templates when 
    | `<Solution> Service client (<Env>)` | OAuth2 client-credentials caller, granted `Service.Access`. Skip it with `--skip-service-client` / `-SkipServiceClient`. | `ClientTokens.Service` (services) |
 
    The services behind the Gtw get no registration of their own: they only validate OAuth2 bearer tokens for the API.
-   Both scripts can run again: they find the apps by unique name, leave the API with only its current identifier URI
-   (an older one is removed), and add a client secret only to a new app, or on request. The secrets are printed
-   once: encrypt them for the settings (`Decrypt:<value>`) and never commit them.
+   `Register-EntraId.ps1` can run again: it finds the apps by unique name, leaves the API with only its current
+   identifier URI (an older one is removed), and adds a client secret only to a new app, or on request. The secrets
+   are printed once: encrypt them for the settings (`Decrypt:<value>`) and never commit them.
 
-   **On a generated solution**, run `Register-EntraId.cs`, a .NET file-based app (.NET 10 or later). It reads the
-   solution's hosts and writes the Entra ID values into their `appsettings.<Env>.json`:
+   **On a generated solution**, run `Register-EntraId.cs`, a .NET file-based app (.NET 10 or later). It is the Entra
+   ID registration tool of the [IDP registration contract](IDP-Registration/README.md): it reads the manifests the CLI
+   wrote (`OAuth2/<Solution>.<Env>.registration.json`) and writes, next to each one, the registration result
+   (`OAuth2/<Solution>.<Env>.EntraId.registration.result.json`) with the client ids and the client secrets. A result
+   written by an earlier version, without `EntraId` in its name, is renamed.
 
-   - The Gtw is the host whose `Authentication` section has `OpenId.Settings` (OpenID Connect and OAuth2). The script
-     sets `DefaultAuthority`, `OAuth2.Settings`, `ClaimsIdentifier`, `OpenId.Settings` (client id, scopes,
-     audiences, `TokenEndpoint.resource`), and points the old identity provider in `Csp` to Entra ID.
-   - Every other host with an `Authentication` section is an OAuth2-only service, such as Contract. The script sets
-     `DefaultAuthority`, `OAuth2.Settings`, `ClaimsIdentifier` and, when it is there, `ClientTokens.Service` (client
-     id, `/.default` scope, resource).
+   | Manifest | App registration (unique name) |
+   |---|---|
+   | `OAuth2` | `<Solution> API (<Env>)` (`<solution>-<env>-api`): the audiences as identifier URIs (`api://<app id>` when the tenant refuses them), the scopes and roles, v2 tokens |
+   | `OpenIdConnect.<key>` | `<DisplayName> (<Env>)` (`<solution>-<env>-<key>`): the redirect URIs, its scopes pre-authorized, a client secret for a `Web` client |
+   | `ClientCredentials.<key>` | `<DisplayName> (<Env>)` (`<solution>-<env>-<key>client`): a client secret, its roles granted |
+
+   It can run again: it finds the apps by unique name and only adds what is missing (identifier URI, redirect URI,
+   scope, role, permission); an app that is up to date is not changed. A client secret is added only to a new app, or
+   with `--new-secret`; otherwise the secret of the previous result is kept. In Development the secrets are `Plain` in
+   the result (add `OAuth2/*.Development.*.registration.result.json` to the `.gitignore`); outside Development pass the
+   environment's `EncryptionCertificate` (`--certificate <file>` or `--certificate-name <name>`) and they are written
+   as `Decrypt:<value>`. The console only shows the first characters of a secret.
 
    ```bash
    az login --allow-no-subscriptions
-   dotnet run Register-EntraId.cs -- --solution-path ./Guidance --what-if   # see what would be created and changed
-   dotnet run Register-EntraId.cs -- --solution-path ./Guidance
+   dotnet run Register-EntraId.cs -- --solution-path ./Guidance --what-if         # see what would be created and changed
+   dotnet run Register-EntraId.cs -- --solution-path ./Guidance -e Development
+   dotnet run Register-EntraId.cs -- --solution-path ./Guidance -e Staging --certificate encryptor.crt.pem
    ```
 
-   By default it handles every environment that has an `appsettings.<Env>.json`. Pass `-e` (`--environment`) to
-   choose: `-e Development` registers the Development apps and updates only the `appsettings.Development.json`
-   files; repeat it, or separate the names with commas (`-e Staging,Production`), for more.
+   It reads only the manifests and writes only the results: it changes no `appsettings.<Env>.json`.
 
-   It takes the Gtw URL from `launchSettings.json` for Development and from `HealthChecksUI` for the other
-   environments; pass `--gtw-url Staging=https://...` to set it. The new secrets are only printed, unless you add
-   `--write-secrets`. The identifier URI of the API is `api://<app id of the API>` by default: unique, and accepted
-   by every tenant, even one that only allows verified domains. Choose another one with `--identifier-uri-format`
-   (`"api://{tenantId}/{solution}.{environment}"`, `"https://<verified domain>/{solution}/{environment}"`, ...). The
-   audiences and scopes in the settings follow it. In the pack, `<your-api-app-id>` (`<your-<env>-api-app-id>` in
-   `config.json`) marks where the app id of the API goes; `Register-EntraId.cs` writes it; with the PowerShell
-   script, you copy it from its report.
+   `Apply-RegistrationResult.cs` then writes a result into the hosts. It reads the result and the manifest next to
+   it, validates both, and updates the `Authentication` section of every `appsettings.<Env>.json` of the solution:
+   `DefaultAuthority` (`Url`, `MetaDataAddress` as the full discovery document, `<Url>/.well-known/openid-configuration`
+   unless the result gives another one, `Issuer` when the result has one), `OAuth2.Settings` (audiences, scopes),
+   `ClaimsIdentifier` (`oid` for Entra ID), `OpenId.Settings` and `Csp` in the Gtw, and `ClientTokens.<key>` in the
+   hosts that have it. The secrets go where the manifest's `Secret` says: an encrypted one (`Decrypt:...`) in the
+   appsettings, a `Plain` one in the host's user secrets. A file it cannot write is reported with its changes, to copy
+   by hand. It works for the result of any IDP; the Entra ID conventions (`<identifier URI>/<scope>`, `/.default`,
+   `oid`, no `resource` parameter) apply when the result's `Provider` is `EntraId`.
+
+   ```bash
+   dotnet run Apply-RegistrationResult.cs -- --result ./Guidance/OAuth2/Guidance.Development.EntraId.registration.result.json --solution-path ./Guidance --what-if
+   dotnet run Apply-RegistrationResult.cs -- --result ./Guidance/OAuth2/Guidance.Development.EntraId.registration.result.json --solution-path ./Guidance
+   ```
    A deleted app stays 30 days in the recycle bin and keeps its unique name: the script stops and tells you which one;
    add `--restore-deleted` to restore it, or delete it permanently in the Entra admin center
    (App registrations > Deleted applications). `dotnet run Register-EntraId.cs -- --help` lists every option.
+
+   `Unregister-EntraId.cs` is the reverse, for one environment: it reads the environment's manifest and deletes,
+   permanently, the apps `Register-EntraId.cs` created for it, found by the unique names it derives from the
+   manifest keys, the clients before the API. It reads no registration result and changes no file. It asks to type
+   the environment name first, unless `--yes`. Pass the manifest with `--manifest`, or `--solution-path` with
+   `-e <environment>` (without `-e` it lists the manifests and asks which one). `--keep-deleted` leaves the apps 30
+   days in the recycle bin.
+
+   ```bash
+   dotnet run Unregister-EntraId.cs -- --solution-path ./Guidance -e Development --what-if
+   dotnet run Unregister-EntraId.cs -- --solution-path ./Guidance -e Development
+   ```
 
    **Before a solution is generated**, `Register-EntraId.ps1` (PowerShell 7 or Windows PowerShell 5.1) registers the
    apps from the pack's `config.json` (environments and hosts). It changes no file: it prints the values to copy into

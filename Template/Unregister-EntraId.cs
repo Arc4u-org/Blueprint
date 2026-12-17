@@ -1,30 +1,34 @@
 #!/usr/bin/env dotnet
 #:package Azure.Identity@1.21.0
+#:package Arc4u.IdpRegistration@1.0.0-preview.1
 #:property PublishAot=false
 #:property Nullable=enable
 #:property ImplicitUsings=enable
 
-// Deletes, permanently, the Entra ID (Azure AD) applications that Register-EntraId.cs created for a generated Arc4u
-// solution: the reverse of Register-EntraId.cs.
+// Deletes, permanently, the Entra ID (Azure AD) applications of one environment of an Arc4u solution, as its
+// registration manifest defines them: the reverse of Register-EntraId.cs.
 //
-//   dotnet run Unregister-EntraId.cs -- --solution-path ../../Guidance --what-if
-//   dotnet run Unregister-EntraId.cs -- --solution-path ../../Guidance
+//   dotnet run Unregister-EntraId.cs -- --solution-path ../../Guidance -e Development --what-if
+//   dotnet run Unregister-EntraId.cs -- --manifest ../../Guidance/OAuth2/Guidance.Development.registration.json
+//   dotnet run Unregister-EntraId.cs -- --solution-path ../../Guidance            (asks which environment)
 //
-// Per environment it finds the apps by their unique name, as Register-EntraId.cs set it:
+// Input: OAuth2/<Solution>.<Environment>.registration.json (schema registration/v1.json), the manifest the Arc4u CLI
+// wrote and Register-EntraId.cs applied. One manifest, so one environment, per run. It finds the apps by the unique
+// names Register-EntraId.cs gives them from the manifest:
 //
-//   <solution>-<environment>-api              <Solution> API (<Env>)
-//   <solution>-<environment>-gtw              <Solution> Gtw (<Env>)
-//   <solution>-<environment>-serviceclient    <Solution> Service client (<Env>)
+//   ClientCredentials.<key>    <solution>-<env>-<key>client
+//   OpenIdConnect.<key>        <solution>-<env>-<key>
+//   OAuth2                     <solution>-<env>-api
 //
-// deletes each one (its service principal, client secrets, role assignments and consent grants go with it), then
-// removes it from the recycle bin of deleted applications, so it cannot be restored and its unique name is free for a
-// new Register-EntraId.cs run. An app already in the recycle bin is removed from it too. Use --keep-deleted to leave
-// the apps in the recycle bin (restorable for 30 days).
+// and deletes each one (its service principal, client secrets, role assignments and consent grants go with it), the
+// clients before the API they call, then removes it from the recycle bin of deleted applications, so it cannot be
+// restored and its unique name is free for a new Register-EntraId.cs run. An app already in the recycle bin is removed
+// from it too. Use --keep-deleted to leave the apps in the recycle bin (restorable for 30 days).
 //
-// It does not change the settings files: the ids they hold no longer work once the apps are gone.
+// It reads nothing else: no registration result, no settings file, and it changes none.
 //
-// It signs in to Microsoft Graph with the Azure CLI (az login --allow-no-subscriptions). It asks to type the solution
-// name before it deletes anything, unless --yes. Run with --help for every option.
+// It signs in to Microsoft Graph with the Azure CLI (az login --allow-no-subscriptions). It asks to type the
+// environment name before it deletes anything, unless --yes. Run with --help for every option.
 
 using System.Net;
 using System.Net.Http.Headers;
@@ -32,6 +36,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Arc4u.IdpRegistration;
 using Azure.Core;
 using Azure.Identity;
 
@@ -66,30 +71,27 @@ catch (Exception e) when (e is RegistrationException or GraphException or Authen
 
 sealed class Options
 {
+    public string? Manifest { get; private set; }
     public string? SolutionPath { get; private set; }
-    public string? Solution { get; private set; }
-    public List<string> Environments { get; } = [];
+    public string? Environment { get; private set; }
     public string? TenantId { get; private set; }
-    public bool SkipServiceClient { get; private set; }
     public bool KeepDeleted { get; private set; }
     public bool Yes { get; private set; }
     public bool WhatIf { get; private set; }
     public bool Help { get; private set; }
 
     public const string Usage = """
-        Deletes, permanently, the Entra ID applications that Register-EntraId.cs created for an Arc4u solution.
+        Deletes, permanently, the Entra ID applications that a registration manifest defines (one environment).
 
-        Usage: dotnet run Unregister-EntraId.cs -- --solution-path <folder> [options]
-               dotnet run Unregister-EntraId.cs -- --solution <name> -e <env>[,<env>...] [options]
+        Usage: dotnet run Unregister-EntraId.cs -- --manifest <file> [options]
+               dotnet run Unregister-EntraId.cs -- --solution-path <folder> [-e <environment>] [options]
 
-          --solution-path <folder>      The solution folder. Its environments are found by the
-                                        appsettings.<Environment>.json files with an Authentication section.
-          --solution <name>             The solution name. Default: the name of the only .slnx/.sln in the folder.
-          -e, --environment <env>       The environment whose apps are deleted. Repeat it, or separate names with
-                                        commas (-e Development,Staging). Default: every environment that has an
-                                        appsettings.<env>.json; required without --solution-path.
+          --manifest <file>             The manifest whose apps are deleted:
+                                        <Solution>.<Environment>.registration.json.
+          --solution-path <folder>      The solution folder: the manifest is taken from its OAuth2 folder, for the
+                                        environment of -e. Without -e, it lists the manifests and asks which one.
+          -e, --environment <env>       The environment whose apps are deleted (one).
           --tenant <id>                 The tenant. Default: the tenant of the current az login.
-          --skip-service-client         Keep the client-credentials client (<solution>-<env>-serviceclient).
           --keep-deleted                Only delete the apps: they stay 30 days in the recycle bin, where they can
                                         be restored (Register-EntraId.cs --restore-deleted).
           -y, --yes                     Do not ask for confirmation.
@@ -108,11 +110,14 @@ sealed class Options
                 : throw new ArgumentException($"{arg} needs a value.");
             switch (arg)
             {
+                case "--manifest": o.Manifest = Value(); break;
                 case "--solution-path": o.SolutionPath = Value(); break;
-                case "--solution": o.Solution = Value(); break;
-                case "-e" or "--environment" or "--env": o.Environments.AddRange(Value().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
+                case "-e" or "--environment" or "--env":
+                    if (o.Environment is not null) throw new ArgumentException("Name one environment: a run unregisters one manifest.");
+                    o.Environment = Value();
+                    if (o.Environment.Contains(',', StringComparison.Ordinal)) throw new ArgumentException("Name one environment: a run unregisters one manifest.");
+                    break;
                 case "--tenant": o.TenantId = Value(); break;
-                case "--skip-service-client": o.SkipServiceClient = true; break;
                 case "--keep-deleted": o.KeepDeleted = true; break;
                 case "-y" or "--yes": o.Yes = true; break;
                 case "--what-if" or "--dry-run": o.WhatIf = true; break;
@@ -121,8 +126,9 @@ sealed class Options
             }
         }
         if (o.Help) return o;
-        if (o.SolutionPath is null && o.Solution is null) throw new ArgumentException("--solution-path or --solution is required.");
-        if (o.SolutionPath is null && o.Environments.Count == 0) throw new ArgumentException("Without --solution-path, name the environments with -e.");
+        if (o.Manifest is null && o.SolutionPath is null) throw new ArgumentException("--manifest or --solution-path is required.");
+        if (o.Manifest is not null && o.SolutionPath is not null) throw new ArgumentException("Pass --manifest or --solution-path, not both.");
+        if (o.Manifest is not null && o.Environment is not null) throw new ArgumentException("-e is for --solution-path: the manifest already names the environment.");
         return o;
     }
 }
@@ -137,37 +143,13 @@ sealed class Unregistrar(Options o)
 
     public async Task<int> RunAsync()
     {
-        string? root = null;
-        if (o.SolutionPath is not null)
-        {
-            root = Path.GetFullPath(o.SolutionPath);
-            if (!Directory.Exists(root)) throw new RegistrationException($"No folder {root}.");
-        }
+        var path = o.Manifest is not null ? Path.GetFullPath(o.Manifest) : FindManifest();
+        var m = LoadManifest(path);
+        if (o.Environment is not null && !m.Environment.Equals(o.Environment, StringComparison.OrdinalIgnoreCase))
+            throw new RegistrationException($"{path} is the manifest of {m.Environment}, not {o.Environment}.");
+        Out.Line($"{m.Solution} {m.Environment}  ({path})");
 
-        var solution = o.Solution ?? FindSolutionName(root!);
-        if (!Regex.IsMatch(solution, "^[A-Za-z][A-Za-z0-9_.-]*$")) throw new RegistrationException($"Invalid solution name '{solution}'.");
-        var solutionLower = solution.ToLowerInvariant();
-
-        List<string> environments;
-        if (root is not null)
-        {
-            var known = Settings.Environments(root);
-            environments = o.Environments.Count > 0 ? o.Environments : known;
-            if (environments.Count == 0) throw new RegistrationException($"No appsettings.<Environment>.json with an Authentication section in {root}: name the environments with -e.");
-            foreach (var env in environments)
-                if (!known.Contains(env, StringComparer.OrdinalIgnoreCase))
-                    Out.Warn($"No appsettings.{env}.json with an Authentication section in {root}; looking for its apps anyway.");
-        }
-        else
-        {
-            environments = o.Environments;
-        }
-        environments = [.. environments.Distinct(StringComparer.OrdinalIgnoreCase)];
-
-        Out.Line($"Solution {solution}{(root is null ? "" : $"  ({root})")}");
-
-        var credential = new AzureCliCredential(new AzureCliCredentialOptions { TenantId = o.TenantId });
-        _graph = new Graph(credential);
+        _graph = new Graph(new AzureCliCredential(new AzureCliCredentialOptions { TenantId = o.TenantId }));
         AccessToken token;
         try
         {
@@ -185,42 +167,33 @@ sealed class Unregistrar(Options o)
         Out.Line($"Tenant {tenantId}, signed in as {(string?)claims["upn"] ?? (string?)claims["unique_name"] ?? (string?)claims["appid"]}");
         if (o.WhatIf) Out.Line("(what if: nothing is deleted)");
 
-        // 1. Find what is there, active or in the recycle bin. The Gtw and the service client go before the API they
-        // call.
-        var targets = new List<Target>();
-        foreach (var env in environments)
-        {
-            var envLower = env.ToLowerInvariant();
-            var apps = new List<(string Unique, string Name)>
-            {
-                ($"{solutionLower}-{envLower}-gtw", $"{solution} Gtw ({env})"),
-            };
-            if (!o.SkipServiceClient) apps.Add(($"{solutionLower}-{envLower}-serviceclient", $"{solution} Service client ({env})"));
-            apps.Add(($"{solutionLower}-{envLower}-api", $"{solution} API ({env})"));
+        // 1. The apps of the manifest, by the unique names of Register-EntraId.cs: the clients before the API they call.
+        var apps = new List<(string Label, string Unique)>();
+        foreach (var key in m.ClientCredentials.Keys) apps.Add(($"ClientCredentials.{key}", UniqueName(m, key + "client")));
+        foreach (var key in m.OpenIdConnect.Keys) apps.Add(($"OpenIdConnect.{key}", UniqueName(m, key)));
+        apps.Add(("OAuth2", UniqueName(m, "api")));
 
-            Out.Line("");
-            Out.Line(env);
-            foreach (var (unique, name) in apps)
+        Out.Line("");
+        var targets = new List<Target>();
+        foreach (var (label, unique) in apps)
+        {
+            var active = (await _graph.FilterAsync("applications", $"uniqueName eq '{unique}'")).FirstOrDefault();
+            var deleted = active is null
+                ? (await _graph.FilterAsync("directory/deletedItems/microsoft.graph.application", $"uniqueName eq '{unique}'")).FirstOrDefault()
+                : null;
+            var app = active ?? deleted;
+            if (app is null)
             {
-                var active = (await _graph.FilterAsync("applications", $"uniqueName eq '{unique}'")).FirstOrDefault();
-                var deleted = (await _graph.FilterAsync("directory/deletedItems/microsoft.graph.application", $"uniqueName eq '{unique}'")).FirstOrDefault();
-                if (active is not null)
-                {
-                    targets.Add(new Target(unique, (string?)active["displayName"] ?? name, (string)active["id"]!, (string?)active["appId"], InRecycleBin: false));
-                    Out.Line($"  {(o.WhatIf ? "would delete" : "to delete   ")}  {active["displayName"]} ({active["appId"]})");
-                }
-                else if (deleted is not null)
-                {
-                    targets.Add(new Target(unique, (string?)deleted["displayName"] ?? name, (string)deleted["id"]!, (string?)deleted["appId"], InRecycleBin: true));
-                    Out.Line(o.KeepDeleted
-                        ? $"  already deleted  {deleted["displayName"]} ({deleted["appId"]}), in the recycle bin since {deleted["deletedDateTime"]}"
-                        : $"  {(o.WhatIf ? "would purge " : "to purge    ")}  {deleted["displayName"]} ({deleted["appId"]}), in the recycle bin since {deleted["deletedDateTime"]}");
-                }
-                else
-                {
-                    Out.Line($"  not found     {name}  ({unique})");
-                }
+                Out.Line($"  not found     {label}  ({unique})");
+                continue;
             }
+            var t = new Target((string?)app["displayName"] ?? unique, (string)app["id"]!, (string?)app["appId"], deleted is not null, (string?)app["deletedDateTime"]);
+            targets.Add(t);
+            Out.Line(!t.InRecycleBin
+                ? $"  {(o.WhatIf ? "would delete" : "to delete   ")}  {label}: {t.Name} ({t.AppId})"
+                : o.KeepDeleted
+                    ? $"  already deleted  {label}: {t.Name} ({t.AppId}), in the recycle bin since {t.DeletedAt}"
+                    : $"  {(o.WhatIf ? "would purge " : "to purge    ")}  {label}: {t.Name} ({t.AppId}), in the recycle bin since {t.DeletedAt}");
         }
 
         var work = targets.Where(t => !t.InRecycleBin || !o.KeepDeleted).ToList();
@@ -233,22 +206,20 @@ sealed class Unregistrar(Options o)
         if (o.WhatIf)
         {
             Out.Line(o.KeepDeleted
-                ? $"Would delete {work.Count} app(s); they would stay 30 days in the recycle bin."
-                : $"Would delete {work.Count} app(s) permanently.");
+                ? $"Would delete {work.Count} app(s) of {m.Environment}; they would stay 30 days in the recycle bin."
+                : $"Would delete {work.Count} app(s) of {m.Environment} permanently.");
             return 0;
         }
 
         // 2. Confirm.
         if (!o.Yes)
         {
-            if (Console.IsInputRedirected)
-                throw new RegistrationException("No console to confirm: run again with --yes.");
+            if (Console.IsInputRedirected) throw new RegistrationException("No console to confirm: run again with --yes.");
             Out.Warn(o.KeepDeleted
-                ? $"{work.Count} app(s) will be deleted. Users and services that sign in with them will fail."
-                : $"{work.Count} app(s) will be deleted permanently, with their secrets and grants: this cannot be undone.");
-            Console.Write($"Type the solution name ({solution}) to continue: ");
-            var answer = Console.ReadLine()?.Trim();
-            if (!string.Equals(answer, solution, StringComparison.Ordinal))
+                ? $"{work.Count} app(s) of {m.Solution} {m.Environment} will be deleted. Users and services that sign in with them will fail."
+                : $"{work.Count} app(s) of {m.Solution} {m.Environment} will be deleted permanently, with their secrets and grants: this cannot be undone.");
+            Console.Write($"Type the environment name ({m.Environment}) to continue: ");
+            if (!string.Equals(Console.ReadLine()?.Trim(), m.Environment, StringComparison.Ordinal))
             {
                 Out.Line("Cancelled: nothing was deleted.");
                 return 1;
@@ -288,64 +259,58 @@ sealed class Unregistrar(Options o)
         }
         Out.Line(o.KeepDeleted
             ? "Done. The apps stay 30 days in the recycle bin: run again without --keep-deleted to remove them for good."
-            : "Done. The settings files still hold the old ids: run Register-EntraId.cs to register the solution again.");
+            : "Done. Run Register-EntraId.cs to register the environment again.");
         return 0;
     }
 
-    static string FindSolutionName(string root)
+    // As Register-EntraId.cs names the apps.
+    static string UniqueName(RegistrationManifest m, string suffix) => $"{m.Solution}-{m.Environment}-{suffix}".ToLowerInvariant();
+
+    // The manifest of -e in the OAuth2 folder, or the one the user picks.
+    string FindManifest()
     {
-        var files = Directory.GetFiles(root, "*.slnx").Concat(Directory.GetFiles(root, "*.sln")).ToList();
-        var names = files.Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        return names.Count == 1 ? names[0]! : throw new RegistrationException($"Found {names.Count} solution files in {root}; pass the name with --solution.");
+        var folder = Path.Combine(Path.GetFullPath(o.SolutionPath!), RegistrationFiles.Folder);
+        if (!Directory.Exists(folder)) throw new RegistrationException($"No folder {folder}.");
+        var candidates = Directory.GetFiles(folder, "*.registration.json").Order(StringComparer.OrdinalIgnoreCase).ToList();
+        if (o.Environment is not null)
+            candidates = [.. candidates.Where(f => Path.GetFileName(f).EndsWith($".{o.Environment}.registration.json", StringComparison.OrdinalIgnoreCase))];
+
+        if (candidates.Count == 0)
+            throw new RegistrationException($"No {(o.Environment is null ? "" : $"{o.Environment} ")}registration manifest (*.registration.json) in {folder}.");
+        if (candidates.Count == 1 && o.Environment is not null) return candidates[0];
+        if (Console.IsInputRedirected || o.Yes)
+            throw new RegistrationException($"Choose the manifest with -e <environment> or --manifest: {string.Join(", ", candidates.Select(Path.GetFileName))}.");
+
+        Out.Line($"Registration manifests in {folder}:");
+        for (var i = 0; i < candidates.Count; i++) Out.Line($"  {i + 1}. {Path.GetFileName(candidates[i])}");
+        Console.Write($"Which environment to unregister (1-{candidates.Count}, empty to cancel)? ");
+        if (int.TryParse(Console.ReadLine()?.Trim(), out var n) && n >= 1 && n <= candidates.Count) return candidates[n - 1];
+        throw new RegistrationException("Cancelled: nothing was deleted.");
     }
 
-    sealed record Target(string UniqueName, string Name, string Id, string? AppId, bool InRecycleBin);
+    static RegistrationManifest LoadManifest(string path)
+    {
+        if (!File.Exists(path)) throw new RegistrationException($"No file {path}.");
+        RegistrationManifest manifest;
+        try
+        {
+            manifest = RegistrationJson.ReadManifest(File.ReadAllText(path));
+        }
+        catch (JsonException e)
+        {
+            throw new RegistrationException($"{path} is not a registration manifest: {e.Message}");
+        }
+        var errors = RegistrationManifestValidator.Validate(manifest).ToList();
+        foreach (var (name, value) in new[] { ("Solution", manifest.Solution), ("Environment", manifest.Environment) })
+            if (!Regex.IsMatch(value, "^[A-Za-z][A-Za-z0-9_.-]*$")) errors.Add($"{name}: '{value}' cannot be part of an Entra ID unique name.");
+        if (errors.Count > 0) throw new RegistrationException($"{path} is not valid:\n  {string.Join("\n  ", errors)}");
+        return manifest;
+    }
+
+    sealed record Target(string Name, string Id, string? AppId, bool InRecycleBin, string? DeletedAt);
 }
 
 sealed class RegistrationException(string message) : Exception(message);
-
-#endregion
-
-#region Settings files
-
-static partial class Settings
-{
-    [GeneratedRegex(@"^appsettings\.(?<env>[A-Za-z][A-Za-z0-9]*)\.json$", RegexOptions.IgnoreCase)]
-    private static partial Regex EnvironmentFile();
-
-    static readonly HashSet<string> SkipDirs = new(StringComparer.OrdinalIgnoreCase) { "bin", "obj", "node_modules", ".git", ".vs", ".idea" };
-    static readonly string[] Known = ["Development", "Test", "Staging", "Acceptance", "Production"];
-
-    // The environments of the solution: those of the appsettings.<Environment>.json files with an Authentication section.
-    public static List<string> Environments(string root)
-    {
-        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in Enumerate(root))
-        {
-            var match = EnvironmentFile().Match(Path.GetFileName(path));
-            if (!match.Success) continue;
-            try
-            {
-                var node = JsonNode.Parse(File.ReadAllText(path), documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-                if (node?["Authentication"] is JsonObject) found.Add(match.Groups["env"].Value);
-            }
-            catch (JsonException e)
-            {
-                Out.Warn($"Skipped {path}: {e.Message}");
-            }
-        }
-        int Rank(string s) => Array.FindIndex(Known, k => k.Equals(s, StringComparison.OrdinalIgnoreCase)) is var i and >= 0 ? i : Known.Length;
-        return [.. found.OrderBy(Rank).ThenBy(s => s, StringComparer.OrdinalIgnoreCase)];
-    }
-
-    static IEnumerable<string> Enumerate(string dir)
-    {
-        foreach (var file in Directory.EnumerateFiles(dir, "appsettings.*.json")) yield return file;
-        foreach (var sub in Directory.EnumerateDirectories(dir))
-            if (!SkipDirs.Contains(Path.GetFileName(sub)))
-                foreach (var file in Enumerate(sub)) yield return file;
-    }
-}
 
 #endregion
 
@@ -383,7 +348,7 @@ sealed class Graph(TokenCredential credential)
                 await Task.Delay(response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(5 * (attempt + 1)));
                 continue;
             }
-            throw new GraphException($"Graph {method} {path} failed ({(int)response.StatusCode} {response.StatusCode}): {ErrorMessage(text)}");
+            throw new GraphException($"Graph {method} {path} failed ({(int)response.StatusCode} {response.StatusCode}): {ErrorMessage(text)}", response.StatusCode);
         }
     }
 
@@ -406,7 +371,10 @@ sealed class Graph(TokenCredential credential)
     }
 }
 
-sealed class GraphException(string message) : Exception(message);
+sealed class GraphException(string message, HttpStatusCode status) : Exception(message)
+{
+    public HttpStatusCode Status { get; } = status;
+}
 
 static class Jwt
 {

@@ -10,13 +10,12 @@ targets:
 dependencies:
   apm:
     - JanDeDobbeleer/agentic/skills/context-authoring#92c98248ee5b0763daa4ce54f85488289fbb0940
-    - anthropics/skills/skills/skill-creator#33375500bcea98d610eb30ce10ac4e59b89c390d
-    - Arc4u-org/Arc4u.Blueprint.Cli/skills/grpc-service#e50e6047f95fb536f5e76d5dac9664a208b61993
-    - Arc4u-org/Arc4u.Blueprint.Cli/skills/domain-model#e50e6047f95fb536f5e76d5dac9664a208b61993
-    - Arc4u-org/Arc4u.Blueprint.Cli/skills/efcore-persistence#e50e6047f95fb536f5e76d5dac9664a208b61993
-    - Arc4u-org/Arc4u.Blueprint.Cli/skills/use-case#e50e6047f95fb536f5e76d5dac9664a208b61993
-    - Arc4u-org/Arc4u.Blueprint.Cli/skills/usecase-naming#e50e6047f95fb536f5e76d5dac9664a208b61993
-    - Arc4u-org/Arc4u.Blueprint.Cli/skills/result-extensions#e50e6047f95fb536f5e76d5dac9664a208b61993
+    - Arc4u-org/Blueprint/skills/grpc-service#release/2026.1
+    - Arc4u-org/Blueprint/skills/domain-model#release/2026.1
+    - Arc4u-org/Blueprint/skills/efcore-persistence#release/2026.1
+    - Arc4u-org/Blueprint/skills/use-case#release/2026.1
+    - Arc4u-org/Blueprint/skills/usecase-naming#release/2026.1
+    - Arc4u-org/Blueprint/skills/result-extensions#release/2026.1
     - diagrid-labs/dapr-skills
   mcp: []
 includes: auto

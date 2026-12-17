@@ -1,0 +1,32 @@
+# Builds and tests the IDP-Registration folder (the Arc4u.IdpRegistration package). Started manually only
+# (Actions > IDP-Registration > Run workflow, on the branch to check). It never packs or publishes: publishing is
+# idp-registration-publish.yml, which only a tag starts.
+# GitHub only runs workflows from .github/workflows at the repository root, so this file lives here; it is scoped
+# to the folder by the default working directory.
+name: IDP-Registration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: IDP-Registration
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          # The SDK comes from global.json (11.0.100); the extra .NET 10 runtime runs the net10.0 tests.
+          dotnet-version: 10.0.x
+          global-json-file: IDP-Registration/global.json
+
+      - name: Test
+        run: dotnet test IDP-Registration.slnx -c Release

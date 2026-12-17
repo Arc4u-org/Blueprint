@@ -1,0 +1,85 @@
+# Publishes the Arc4u.IdpRegistration package to nuget.org. Nothing else starts it: no branch push, no pull request,
+# no manual run. Only pushing a tag idp-registration-v<version> does, for example:
+#
+#   git tag idp-registration-v1.0.0 <commit on release/2026.1>
+#   git push origin idp-registration-v1.0.0
+#
+# Before packing, the workflow checks that:
+#   - the version in the tag is a semantic version (1.0.0, 1.1.0-preview.1);
+#   - the tagged commit is on main or a release/* branch, so a tag on a feature branch publishes nothing;
+#   - schemas/registration/v<major>.json exists: the package major version follows the schema version;
+#   - the tests pass.
+#
+# The push runs in the "nuget" environment. Store NUGET_API_KEY there (Settings > Environments > nuget), and add
+# required reviewers to that environment if a publish must be approved by someone.
+name: IDP-Registration publish
+
+on:
+  push:
+    tags: [ 'idp-registration-v*' ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: idp-registration-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: IDP-Registration
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: nuget
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history, to check which branches contain the tagged commit.
+          fetch-depth: 0
+
+      - name: Check the tag
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#idp-registration-v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not end with a semantic version (e.g. idp-registration-v1.0.0)."
+            exit 1
+          fi
+
+          branches="$(git branch --remotes --contains "$GITHUB_SHA" --format='%(refname:short)')"
+          if ! grep -Eq '^origin/(main|release/.+)$' <<< "$branches"; then
+            echo "::error::The tagged commit $GITHUB_SHA is on no main or release/* branch. Tag a commit of one of them."
+            exit 1
+          fi
+
+          major="${version%%.*}"
+          if [ ! -f "schemas/registration/v${major}.json" ]; then
+            echo "::error::Version $version needs schemas/registration/v${major}.json: the package major version follows the schema version."
+            exit 1
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          # The SDK comes from global.json (11.0.100); the extra .NET 10 runtime runs the net10.0 tests.
+          dotnet-version: 10.0.x
+          global-json-file: IDP-Registration/global.json
+
+      - name: Test
+        run: dotnet test IDP-Registration.slnx -c Release
+
+      - name: Pack
+        run: dotnet pack src/Arc4u.IdpRegistration -c Release -o out -p:Version="${{ steps.version.outputs.version }}"
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Arc4u.IdpRegistration-${{ steps.version.outputs.version }}
+          path: IDP-Registration/out/
+
+      - name: Push to nuget.org
+        run: dotnet nuget push "out/*.nupkg" --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate

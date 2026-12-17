@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Arc4u-org/Blueprint/refs/heads/release/2026.1/IDP-Registration/schemas/registration/v1.json",
+  "title": "Arc4u IDP registration manifest",
+  "description": "What a solution needs from its identity provider in one environment, without any IDP term. Written by the Arc4u CLI as OAuth2/<Solution>.<Environment>.registration.json and applied by a registration tool chosen by the company (the CLI does not register anything). Contains no identifier assigned by the IDP and no secret. See the IDP-Registration README.",
+  "type": "object",
+  "required": [ "Version", "Solution", "Environment", "OAuth2" ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "Optional reference to this schema, for editor support. Ignored by the tools.",
+      "type": "string"
+    },
+    "Version": {
+      "description": "The schema version of the file.",
+      "const": 1
+    },
+    "Solution": {
+      "description": "The solution name, as in <Solution>.slnx.",
+      "type": "string",
+      "minLength": 1
+    },
+    "Environment": {
+      "description": "The environment, as named in the company configuration (e.g. Development).",
+      "type": "string",
+      "minLength": 1
+    },
+    "OAuth2": { "$ref": "#/$defs/OAuth2Api" },
+    "OpenIdConnect": {
+      "description": "The applications a user signs in to, by stable key (e.g. gtw).",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/Key" },
+      "additionalProperties": { "$ref": "#/$defs/OpenIdConnectClient" }
+    },
+    "ClientCredentials": {
+      "description": "The service accounts, by client token name as in the company configuration (e.g. Service).",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/Key" },
+      "additionalProperties": { "$ref": "#/$defs/ClientCredentialsClient" }
+    },
+    "Extensions": {
+      "description": "IDP-specific settings, by STS name as in the company configuration (e.g. Keycloak). For the registration tool of that IDP; the others ignore it.",
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "Key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "PermissionName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+    },
+    "OAuth2Api": {
+      "description": "The solution API: the one resource the gateway and every service accept bearer tokens for.",
+      "type": "object",
+      "required": [ "Audiences" ],
+      "additionalProperties": false,
+      "properties": {
+        "Audiences": {
+          "description": "The audiences a token must carry, e.g. http://mysol/api. The first one is the identifier asked for when the API is created.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^\\S+$" }
+        },
+        "Scopes": {
+          "description": "Delegated permissions, asked for by applications a user signs in to.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/ApiPermissionDefinition" }
+        },
+        "Roles": {
+          "description": "Application permissions, granted to service accounts.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/ApiPermissionDefinition" }
+        }
+      }
+    },
+    "ApiPermissionDefinition": {
+      "type": "object",
+      "required": [ "Name" ],
+      "additionalProperties": false,
+      "properties": {
+        "Name": {
+          "description": "The value written in the token (scope or roles claim).",
+          "$ref": "#/$defs/PermissionName"
+        },
+        "Description": {
+          "description": "Shown on IDP consent screens.",
+          "type": "string"
+        }
+      }
+    },
+    "OpenIdConnectClient": {
+      "description": "An application a user signs in to with OpenID Connect.",
+      "type": "object",
+      "required": [ "DisplayName", "RedirectUris" ],
+      "additionalProperties": false,
+      "properties": {
+        "Kind": {
+          "description": "Web (default, server-side, confidential), Spa (browser, public, PKCE) or Native (desktop / mobile, public, PKCE).",
+          "enum": [ "Web", "Spa", "Native" ],
+          "default": "Web"
+        },
+        "DisplayName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "RedirectUris": {
+          "description": "Where the IDP may send the user back after sign-in.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "format": "uri" }
+        },
+        "PostLogoutRedirectUris": {
+          "description": "Where the IDP may send the user back after sign-out.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "format": "uri" }
+        },
+        "Scopes": {
+          "description": "Names of OAuth2.Scopes the application asks for.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/PermissionName" }
+        },
+        "Secret": { "$ref": "#/$defs/SecretDestination" }
+      },
+      "if": {
+        "properties": { "Kind": { "enum": [ "Spa", "Native" ] } },
+        "required": [ "Kind" ]
+      },
+      "then": {
+        "not": { "required": [ "Secret" ] }
+      }
+    },
+    "ClientCredentialsClient": {
+      "description": "A service account (client credentials).",
+      "type": "object",
+      "required": [ "DisplayName", "Roles" ],
+      "additionalProperties": false,
+      "properties": {
+        "DisplayName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Roles": {
+          "description": "Names of OAuth2.Roles granted to the service account.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/PermissionName" }
+        },
+        "Secret": { "$ref": "#/$defs/SecretDestination" }
+      }
+    },
+    "SecretDestination": {
+      "description": "Where the secret the IDP returns goes in the hosts, and how it is installed there.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "Store": {
+          "enum": [ "UserSecrets", "AppSettings", "EnvironmentVariable", "Display" ],
+          "default": "UserSecrets"
+        },
+        "Key": {
+          "description": "Configuration key with ':' separators, e.g. Authentication:OpenId.Settings:ClientSecret. Not used with Display.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)*$"
+        }
+      },
+      "if": {
+        "properties": { "Store": { "const": "Display" } },
+        "required": [ "Store" ]
+      },
+      "else": {
+        "required": [ "Key" ]
+      }
+    }
+  }
+}

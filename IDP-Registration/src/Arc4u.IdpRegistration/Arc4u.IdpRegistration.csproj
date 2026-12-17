@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<!--
+			The IDP-agnostic registration contract: the manifest the Arc4u CLI writes
+			(OAuth2/<Sol>.<Env>.registration.json), the result whoever performs the registration gives back
+			(OAuth2/<Sol>.<Env>.registration.result.json), their JSON Schemas and the validation rules.
+			The JSON Schemas are the contract; this library is an optional help for a registration tool written in C#.
+			net10.0 is targeted too: .NET file-based apps (dotnet run file.cs) exist since the .NET 10 SDK.
+		-->
+		<TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+		<RootNamespace>Arc4u.IdpRegistration</RootNamespace>
+		<AssemblyName>Arc4u.IdpRegistration</AssemblyName>
+		<IsAotCompatible>true</IsAotCompatible>
+
+		<IsPackable>true</IsPackable>
+		<PackageId>Arc4u.IdpRegistration</PackageId>
+		<!-- The major version follows the schema Version: 1.x reads and writes Version 1 files.
+		     The workflow overrides it from the tag (idp-registration-v1.2.3 publishes 1.2.3). -->
+		<Version>1.0.0</Version>
+		<Description>IDP-agnostic registration contract for Arc4u solutions: the manifest of what a solution needs from its identity provider (Entra ID, Logto, Auth0, Keycloak, ...), the result a registration gives back (client ids, protected secrets), their JSON Schemas and validation rules.</Description>
+		<PackageTags>arc4u;oauth2;openid-connect;oidc;identity-provider;registration</PackageTags>
+		<PackageReadmeFile>README.md</PackageReadmeFile>
+		<PackageIcon>Arc4u.png</PackageIcon>
+
+		<!--
+			CA2227 / CA1002: every type here is the JSON contract itself, bound by the source-generated
+			RegistrationJsonContext. System.Text.Json replaces collection properties rather than filling the
+			instance the initializer created, so the setters and the List<T> / Dictionary<,> types are required.
+			CA1056: the URIs are kept as strings on purpose. They are validated by the validators, which report every
+			bad value with its JSON path instead of failing the whole deserialization.
+			CS1591: not every public member needs XML docs.
+		-->
+		<NoWarn>$(NoWarn);CA2227;CA1002;CA1056;CS1591</NoWarn>
+	</PropertyGroup>
+
+	<!-- The schemas have one source, ../../schemas: embedded (RegistrationSchemas) and shipped in the package. -->
+	<ItemGroup>
+		<EmbeddedResource Include="../../schemas/registration/v1.json" LogicalName="Arc4u.IdpRegistration.registration.v1.schema.json" Link="Schemas/registration.v1.schema.json" />
+		<EmbeddedResource Include="../../schemas/registration-result/v1.json" LogicalName="Arc4u.IdpRegistration.registration-result.v1.schema.json" Link="Schemas/registration-result.v1.schema.json" />
+		<None Include="../../schemas/registration/v1.json" Pack="true" PackagePath="schemas/registration/v1.json" Visible="false" />
+		<None Include="../../schemas/registration-result/v1.json" Pack="true" PackagePath="schemas/registration-result/v1.json" Visible="false" />
+		<None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
+		<None Include="Arc4u.png" Pack="true" PackagePath="/" Visible="false" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<InternalsVisibleTo Include="Arc4u.IdpRegistration.Tests" />
+	</ItemGroup>
+
+</Project>

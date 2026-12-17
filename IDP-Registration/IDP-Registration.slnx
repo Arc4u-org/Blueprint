@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Arc4u.IdpRegistration/Arc4u.IdpRegistration.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Arc4u.IdpRegistration.Tests/Arc4u.IdpRegistration.Tests.csproj" />
+  </Folder>
+</Solution>

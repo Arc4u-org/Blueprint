@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Arc4u-org/Blueprint/refs/heads/release/2026.1/IDP-Registration/schemas/registration-result/v1.json",
+  "title": "Arc4u IDP registration result",
+  "description": "What a registration tool created in the IDP for one manifest: the identifiers the IDP assigned and the client secrets. Written as OAuth2/<Solution>.<Environment>.registration.result.json. Can be produced by another team (e.g. infrastructure for Staging and Production) and must be kept in a secure, backed-up place. Outside Development a secret is encrypted for the hosts (Certificate) or a vault reference (Reference), never in clear. See the IDP-Registration README.",
+  "type": "object",
+  "required": [ "Version", "Solution", "Environment", "Provider", "RegisteredAt", "Authority", "OAuth2" ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "Optional reference to this schema, for editor support. Ignored by the tools.",
+      "type": "string"
+    },
+    "Version": {
+      "description": "The schema version of the file.",
+      "const": 1
+    },
+    "Solution": { "type": "string", "minLength": 1 },
+    "Environment": { "type": "string", "minLength": 1 },
+    "Provider": {
+      "description": "The IDP the registration was done in, as the STS name of the company configuration (e.g. Keycloak).",
+      "type": "string",
+      "minLength": 1
+    },
+    "RegisteredAt": {
+      "description": "When the manifest was applied.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "Authority": { "$ref": "#/$defs/RegisteredAuthority" },
+    "OAuth2": { "$ref": "#/$defs/RegisteredApi" },
+    "OpenIdConnect": {
+      "description": "By manifest key.",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/RegisteredClient" }
+    },
+    "ClientCredentials": {
+      "description": "By manifest key (client token name).",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/RegisteredClient" }
+    }
+  },
+  "$defs": {
+    "RegisteredAuthority": {
+      "type": "object",
+      "required": [ "Url" ],
+      "additionalProperties": false,
+      "properties": {
+        "Url": { "type": "string", "format": "uri" },
+        "MetadataAddress": {
+          "description": "When it is not <Url>/.well-known/openid-configuration.",
+          "type": "string",
+          "format": "uri"
+        },
+        "Issuer": {
+          "description": "The iss claim of the tokens, when it differs from Url.",
+          "type": "string"
+        }
+      }
+    },
+    "RegisteredApi": {
+      "type": "object",
+      "required": [ "Audiences" ],
+      "additionalProperties": false,
+      "properties": {
+        "Audiences": {
+          "description": "The audiences the IDP writes in the tokens for the solution API.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "ObjectId": {
+          "description": "The IDP's own id of the API object, when it has one.",
+          "type": "string"
+        }
+      }
+    },
+    "RegisteredClient": {
+      "type": "object",
+      "required": [ "ClientId" ],
+      "additionalProperties": false,
+      "properties": {
+        "ClientId": {
+          "description": "The client id the application sends to the IDP.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ObjectId": {
+          "description": "The IDP's own id of the client object, when it differs from ClientId.",
+          "type": "string"
+        },
+        "Secret": { "$ref": "#/$defs/RegisteredSecret" }
+      }
+    },
+    "RegisteredSecret": {
+      "description": "The client secret of a confidential client.",
+      "type": "object",
+      "required": [ "Protection", "Value" ],
+      "additionalProperties": false,
+      "properties": {
+        "Protection": {
+          "description": "Plain (the secret itself, Development only), Certificate (the Decrypt:... value of the Arc4u configuration decryptor, encrypted for the EncryptionCertificate of the environment) or Reference (the URI of the secret in a vault).",
+          "enum": [ "Plain", "Certificate", "Reference" ]
+        },
+        "Value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "CertificateThumbprint": {
+          "description": "With Certificate: the thumbprint of the certificate the value is encrypted for.",
+          "type": "string",
+          "pattern": "^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$"
+        },
+        "CreatedAt": {
+          "description": "When the IDP created the secret.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "ExpiresAt": {
+          "description": "When the IDP lets the secret expire. The secret must be rotated before.",
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "Protection": { "const": "Certificate" } } },
+          "then": { "properties": { "Value": { "pattern": "^Decrypt:.+" } } },
+          "else": { "not": { "required": [ "CertificateThumbprint" ] } }
+        },
+        {
+          "if": { "properties": { "Protection": { "const": "Reference" } } },
+          "then": { "properties": { "Value": { "format": "uri" } } }
+        }
+      ]
+    }
+  }
+}

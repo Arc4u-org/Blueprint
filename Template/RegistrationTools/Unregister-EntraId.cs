@@ -8,9 +8,9 @@
 // Deletes, permanently, the Entra ID (Azure AD) applications of one environment of an Arc4u solution, as its
 // registration manifest defines them: the reverse of Register-EntraId.cs.
 //
-//   dotnet run Unregister-EntraId.cs -- --solution-path ../../Guidance -e Development --what-if
-//   dotnet run Unregister-EntraId.cs -- --manifest ../../Guidance/OAuth2/Guidance.Development.registration.json
-//   dotnet run Unregister-EntraId.cs -- --solution-path ../../Guidance            (asks which environment)
+//   dotnet run Unregister-EntraId.cs -- --solution-path ../../../Guidance -e Development --what-if
+//   dotnet run Unregister-EntraId.cs -- --manifest ../../../Guidance/OAuth2/Guidance.Development.registration.json
+//   dotnet run Unregister-EntraId.cs -- --solution-path ../../../Guidance            (asks which environment)
 //
 // Input: OAuth2/<Solution>.<Environment>.registration.json (schema registration/v1.json), the manifest the Arc4u CLI
 // wrote and Register-EntraId.cs applied. One manifest, so one environment, per run. It finds the apps by the unique

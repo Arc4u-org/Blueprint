@@ -9,9 +9,9 @@
 // Applies the IDP registration manifests of an Arc4u solution to Entra ID (Azure AD), and writes the registration
 // results. The registration tool of section 7 of the IDP-Registration README, for Entra ID.
 //
-//   dotnet run Register-EntraId.cs -- --solution-path ../../Guidance --what-if
-//   dotnet run Register-EntraId.cs -- --solution-path ../../Guidance -e Development
-//   dotnet run Register-EntraId.cs -- --manifest ../../Guidance/OAuth2/Guidance.Staging.registration.json --certificate encryptor.crt.pem
+//   dotnet run Register-EntraId.cs -- --solution-path ../../../Guidance --what-if
+//   dotnet run Register-EntraId.cs -- --solution-path ../../../Guidance -e Development
+//   dotnet run Register-EntraId.cs -- --manifest ../../../Guidance/OAuth2/Guidance.Staging.registration.json --certificate encryptor.crt.pem
 //
 // Input: OAuth2/<Solution>.<Environment>.registration.json (schema registration/v1.json), written by the Arc4u CLI.
 // Output: OAuth2/<Solution>.<Environment>.EntraId.registration.result.json (schema registration-result/v1.json), next to

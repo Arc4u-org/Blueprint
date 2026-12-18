@@ -118,7 +118,7 @@ caching and build files. Blueprint combines it with its own code templates when 
    arc4u.2026.1 create -n Guidance -l ./Guidance --company MyCompany --sts AzureAD -p 7184
    ```
 
-7. Register the applications in your identity provider. For Entra ID, two scripts next to the packs create, per
+7. Register the applications in your identity provider. For Entra ID, the scripts of the `RegistrationTools` folder, next to the packs, create, per
    environment, these registrations (`Register-EntraId.cs` from the solution's registration manifests), with the [Azure CLI](https://learn.microsoft.com/cli/azure/) sign-in:
 
    | Registration | Role | Settings it feeds |
@@ -132,7 +132,7 @@ caching and build files. Blueprint combines it with its own code templates when 
    identifier URI (an older one is removed), and adds a client secret only to a new app, or on request. The secrets
    are printed once: encrypt them for the settings (`Decrypt:<value>`) and never commit them.
 
-   **On a generated solution**, run `Register-EntraId.cs`, a .NET file-based app (.NET 10 or later). It is the Entra
+   **On a generated solution**, run `RegistrationTools/Register-EntraId.cs`, a .NET file-based app (.NET 10 or later). It is the Entra
    ID registration tool of the [IDP registration contract](IDP-Registration/README.md): it reads the manifests the CLI
    wrote (`OAuth2/<Solution>.<Env>.registration.json`) and writes, next to each one, the registration result
    (`OAuth2/<Solution>.<Env>.EntraId.registration.result.json`) with the client ids and the client secrets. A result
@@ -153,9 +153,9 @@ caching and build files. Blueprint combines it with its own code templates when 
 
    ```bash
    az login --allow-no-subscriptions
-   dotnet run Register-EntraId.cs -- --solution-path ./Guidance --what-if         # see what would be created and changed
-   dotnet run Register-EntraId.cs -- --solution-path ./Guidance -e Development
-   dotnet run Register-EntraId.cs -- --solution-path ./Guidance -e Staging --certificate encryptor.crt.pem
+   dotnet run RegistrationTools/Register-EntraId.cs -- --solution-path ./Guidance --what-if         # see what would be created and changed
+   dotnet run RegistrationTools/Register-EntraId.cs -- --solution-path ./Guidance -e Development
+   dotnet run RegistrationTools/Register-EntraId.cs -- --solution-path ./Guidance -e Staging --certificate encryptor.crt.pem
    ```
 
    It reads only the manifests and writes only the results: it changes no `appsettings.<Env>.json`.
@@ -176,7 +176,7 @@ caching and build files. Blueprint combines it with its own code templates when 
    ```
    A deleted app stays 30 days in the recycle bin and keeps its unique name: the script stops and tells you which one;
    add `--restore-deleted` to restore it, or delete it permanently in the Entra admin center
-   (App registrations > Deleted applications). `dotnet run Register-EntraId.cs -- --help` lists every option.
+   (App registrations > Deleted applications). `dotnet run RegistrationTools/Register-EntraId.cs -- --help` lists every option.
 
    `Unregister-EntraId.cs` is the reverse, for one environment: it reads the environment's manifest and deletes,
    permanently, the apps `Register-EntraId.cs` created for it, found by the unique names it derives from the
@@ -186,8 +186,8 @@ caching and build files. Blueprint combines it with its own code templates when 
    days in the recycle bin.
 
    ```bash
-   dotnet run Unregister-EntraId.cs -- --solution-path ./Guidance -e Development --what-if
-   dotnet run Unregister-EntraId.cs -- --solution-path ./Guidance -e Development
+   dotnet run RegistrationTools/Unregister-EntraId.cs -- --solution-path ./Guidance -e Development --what-if
+   dotnet run RegistrationTools/Unregister-EntraId.cs -- --solution-path ./Guidance -e Development
    ```
 
    **Before a solution is generated**, `Register-EntraId.ps1` (PowerShell 7 or Windows PowerShell 5.1) registers the

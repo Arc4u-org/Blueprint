@@ -18,8 +18,9 @@
 // section. In each one it sets:
 //
 //   DefaultAuthority      Url (Authority.Url), MetaDataAddress (the discovery document: Authority.MetadataAddress, or
-//                         <Url>/.well-known/openid-configuration) and Issuer (Authority.Issuer; removed when the result
-//                         has none, so the issuer of the metadata is used).
+//                         <Url>/.well-known/openid-configuration; only when the file already has it or the result gives
+//                         another document, since the hosts derive that default from the Url) and Issuer (Authority.Issuer;
+//                         removed when the result has none, so the issuer of the metadata is used).
 //   OAuth2.Settings       Audiences (OAuth2.Audiences) and Scopes (the OAuth2.Scopes of the manifest).
 //   ClaimsIdentifier      the claims that identify a user, for the providers that need other ones than the
 //                         generated sub (EntraId: oid).
@@ -188,18 +189,20 @@ sealed class Applier(Options o)
     }
 
     // What the hosts need from the result, as the provider of the result names it.
-    sealed record Api(string Authority, string MetadataAddress, string? Issuer, List<string> Audiences, string Resource, string ScopePrefix, bool EntraId);
+    // CustomMetadata: the discovery document is not <Url>/.well-known/openid-configuration, the one the hosts derive from the Url.
+    sealed record Api(string Authority, string MetadataAddress, bool CustomMetadata, string? Issuer, List<string> Audiences, string Resource, string ScopePrefix, bool EntraId);
 
     static Api ApiOf(RegistrationResult r)
     {
         var url = r.Authority.Url.TrimEnd('/');
         var metadata = r.Authority.MetadataAddress ?? url + WellKnown;
+        var custom = !metadata.TrimEnd('/').Equals(url + WellKnown, StringComparison.OrdinalIgnoreCase);
         var entra = r.Provider.Equals(EntraId, StringComparison.OrdinalIgnoreCase);
         // Entra ID: the audience of the v2 tokens is the app id of the API; a scope is <identifier URI>/<name>.
         var resource = entra
             ? r.OAuth2.Audiences.FirstOrDefault(a => !Guid.TryParse(a, out _)) ?? $"api://{r.OAuth2.Audiences[0]}"
             : r.OAuth2.Audiences[0];
-        return new Api(url, metadata, r.Authority.Issuer, r.OAuth2.Audiences, resource, entra ? resource + "/" : "", entra);
+        return new Api(url, metadata, custom, r.Authority.Issuer, r.OAuth2.Audiences, resource, entra ? resource + "/" : "", entra);
     }
 
     bool Apply(Host host, RegistrationResult r, RegistrationManifest m, Api api, List<Host> signInHosts, List<string> notes)
@@ -210,11 +213,13 @@ sealed class Applier(Options o)
         var auth = file.Root["Authentication"]!.AsObject();
         var scopes = m.OAuth2.Scopes.Select(s => api.ScopePrefix + s.Name).ToList();
 
-        // The authority: the discovery document is always written, so no host derives a wrong one from the Url.
+        // The authority. The hosts derive <Url>/.well-known/openid-configuration from the Url: MetaDataAddress is written
+        // only when the file already has one (kept in step with the Url) or the discovery document is another one.
         var authority = Obj(auth, "DefaultAuthority");
         var oldAuthority = (string?)authority["Url"];
         edit.Set(authority, "Url", api.Authority, "Authentication.DefaultAuthority.Url");
-        edit.Set(authority, "MetaDataAddress", api.MetadataAddress, "Authentication.DefaultAuthority.MetaDataAddress");
+        if (authority.ContainsKey("MetaDataAddress") || api.CustomMetadata)
+            edit.Set(authority, "MetaDataAddress", api.MetadataAddress, "Authentication.DefaultAuthority.MetaDataAddress");
         if (api.Issuer is not null) edit.Set(authority, "Issuer", api.Issuer, "Authentication.DefaultAuthority.Issuer");
         else edit.Remove(authority, "Issuer", "Authentication.DefaultAuthority.Issuer", "removed: the issuer of the metadata is used");
         CheckAuthority(host, authority, notes);
@@ -315,6 +320,7 @@ sealed class Applier(Options o)
         var metadata = (string?)authority["MetaDataAddress"];
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps && !u.IsLoopback)
             notes.Add($"{host.Name}: DefaultAuthority.Url '{url}' is not an https address.");
+        if (metadata is null) return;
         if (!Uri.TryCreate(metadata, UriKind.Absolute, out var md) || md.Scheme != Uri.UriSchemeHttps && !md.IsLoopback)
             notes.Add($"{host.Name}: DefaultAuthority.MetaDataAddress '{metadata}' is not an https address: JwtBearer refuses it.");
         else if (!md.AbsolutePath.EndsWith(WellKnown, StringComparison.OrdinalIgnoreCase))

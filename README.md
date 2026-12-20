@@ -162,8 +162,9 @@ caching and build files. Blueprint combines it with its own code templates when 
 
    `Apply-RegistrationResult.cs` then writes a result into the hosts. It reads the result and the manifest next to
    it, validates both, and updates the `Authentication` section of every `appsettings.<Env>.json` of the solution:
-   `DefaultAuthority` (`Url`, `MetaDataAddress` as the full discovery document, `<Url>/.well-known/openid-configuration`
-   unless the result gives another one, `Issuer` when the result has one), `OAuth2.Settings` (audiences, scopes),
+   `DefaultAuthority` (`Url`; `MetaDataAddress`, the full discovery document, only when the file already has one or the
+   result gives another one than `<Url>/.well-known/openid-configuration`, the default the hosts derive from the `Url`;
+   `Issuer` when the result has one), `OAuth2.Settings` (audiences, scopes),
    `ClaimsIdentifier` (`oid` for Entra ID), `OpenId.Settings` and `Csp` in the Gtw, and `ClientTokens.<key>` in the
    hosts that have it. The secrets go where the manifest's `Secret` says: an encrypted one (`Decrypt:...`) in the
    appsettings, a `Plain` one in the host's user secrets. A file it cannot write is reported with its changes, to copy
@@ -188,6 +189,49 @@ caching and build files. Blueprint combines it with its own code templates when 
    ```bash
    dotnet run RegistrationTools/Unregister-EntraId.cs -- --solution-path ./Guidance -e Development --what-if
    dotnet run RegistrationTools/Unregister-EntraId.cs -- --solution-path ./Guidance -e Development
+   ```
+
+   **For Logto**, `RegistrationTools/Register-Logto.cs` is the same tool for Logto Cloud and for a self-hosted Logto
+   OSS (a container or not): both have the same Management API, only the address and the Management API resource
+   differ. It writes `OAuth2/<Solution>.<Env>.Logto.registration.result.json`.
+
+   | Logto | `--endpoint` | Management API resource (automatic) | Authority of the hosts |
+   |---|---|---|---|
+   | Cloud | `https://<tenant id>.logto.app` (not a custom domain) | `https://<tenant id>.logto.app/api` | `<endpoint>/oidc`, or `--authority https://<custom domain>/oidc` |
+   | OSS | its `ENDPOINT`, e.g. `http://localhost:3001` (not the admin console of port 3002) | `https://default.logto.app/api` | `<endpoint>/oidc` |
+
+   It signs in with a machine-to-machine application of the tenant that has the *Logto Management API access* role:
+   its App ID in `--client-id` or `LOGTO_M2M_CLIENT_ID`, its secret in `LOGTO_M2M_CLIENT_SECRET` (never on the command
+   line).
+
+   | Manifest | Logto |
+   |---|---|
+   | `OAuth2` | API resource `<Solution> API (<Env>)`, indicator the first audience (or `--indicator`), the scopes and roles as permissions; user role `<solution>-<env>-users` with the scopes; machine-to-machine role `<solution>-<env>-<role>` per role |
+   | `OpenIdConnect.<key>` | Traditional web, single page or native application `<DisplayName> (<Env>)`: redirect and post sign-out redirect URIs; for `Web`, a client secret and always a refresh token |
+   | `ClientCredentials.<key>` | Machine-to-machine application `<DisplayName> (<Env>)`: a client secret, its machine-to-machine roles |
+
+   It finds the applications again by the unique name it keeps in their custom data (`arc4u.uniqueName`), the API by
+   its indicator and the roles by name, and, like the Entra ID tool, only adds what is missing and keeps the secret of
+   the previous result unless `--new-secret`. Logto gives a user only the permissions of their roles: assign the user
+   role to the users, or pass `--default-user-role` so that every new user gets it. A tenant has one API resource per
+   indicator: register each environment in its own tenant, or pass `--indicator {audience}/{environment}`.
+
+   ```bash
+   export LOGTO_M2M_CLIENT_ID=<app id> LOGTO_M2M_CLIENT_SECRET=<app secret>
+   dotnet run RegistrationTools/Register-Logto.cs -- --solution-path ./Guidance --endpoint http://localhost:3001 -e Development --what-if
+   dotnet run RegistrationTools/Register-Logto.cs -- --solution-path ./Guidance --endpoint https://<tenant id>.logto.app -e Staging --certificate encryptor.crt.pem
+   ```
+
+   `Unregister-Logto.cs` is the reverse, for one environment, with the same sign-in: it reads the environment's
+   manifest and deletes the applications `Register-Logto.cs` created for it (found by their `arc4u.uniqueName`), then
+   its roles, then the API resource and its permissions. The API resource is deleted only while its name is still
+   `<Solution> API (<Env>)`; `--keep-api` keeps it. Logto has no recycle bin: a deletion cannot be undone. It reads no
+   registration result and changes no file, and asks to type the environment name first, unless `--yes`. Pass the
+   same `--indicator` as to `Register-Logto.cs`, if you gave one.
+
+   ```bash
+   dotnet run RegistrationTools/Unregister-Logto.cs -- --solution-path ./Guidance -e Development --endpoint http://localhost:3001 --what-if
+   dotnet run RegistrationTools/Unregister-Logto.cs -- --solution-path ./Guidance -e Development --endpoint http://localhost:3001
    ```
 
    **Before a solution is generated**, `Register-EntraId.ps1` (PowerShell 7 or Windows PowerShell 5.1) registers the

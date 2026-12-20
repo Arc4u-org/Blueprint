@@ -37,9 +37,8 @@
 // certificate of --certificate / --certificate-name, by the Arc4u encryption the configuration decryptor reads).
 // The console never shows a secret: only its first characters.
 //
-// It reads only the manifests and writes only the results: it changes no settings file of the hosts. Writing the ids
-// and secrets of a result into the appsettings.<Environment>.json of the hosts is the next step of the contract (the
-// Arc4u CLI); until then, copy them from the result file.
+// It reads only the manifests and writes only the results: it changes no settings file of the hosts. Apply a result to
+// the hosts with Apply-RegistrationResult.cs.
 //
 // It signs in to Microsoft Graph with the Azure CLI (az login --allow-no-subscriptions). Run with --help for every
 // option.
@@ -78,7 +77,7 @@ try
 {
     return await new Registrar(options).RunAsync();
 }
-catch (Exception e) when (e is RegistrationException or GraphException or AuthenticationFailedException or CredentialUnavailableException or JsonException)
+catch (Exception e) when (e is RegistrationException or GraphException or AuthenticationFailedException or CredentialUnavailableException or JsonException or HttpRequestException or TaskCanceledException)
 {
     Out.Error(e.Message);
     return 1;
@@ -866,7 +865,8 @@ sealed class Registrar(Options o)
         {
             Out.Line($"  OpenIdConnect.{key}");
             Out.Line($"    ClientId               {c.ClientId}");
-            Out.Line($"    Secret                 {ShowSecret(c.Secret, m.OpenIdConnect[key].Secret, DefaultSecret(m.OpenIdConnect[key], key))}");
+            if (m.OpenIdConnect[key].Kind == OpenIdConnectKind.Web)
+                Out.Line($"    Secret                 {ShowSecret(c.Secret, m.OpenIdConnect[key].Secret, DefaultSecret(null))}");
         }
         foreach (var (key, c) in r.ClientCredentials)
         {
@@ -898,8 +898,9 @@ sealed class Registrar(Options o)
     static IEnumerable<RegisteredSecret> SecretsOf(RegistrationResult? r) => r is null ? [] :
         r.OpenIdConnect.Values.Concat(r.ClientCredentials.Values).Select(c => c.Secret).OfType<RegisteredSecret>();
 
-    static SecretDestination DefaultSecret(OpenIdConnectClient _, string __) => new() { Store = SecretStore.UserSecrets, Key = "Authentication:OpenId.Settings:ClientSecret" };
-    static SecretDestination DefaultSecret(string clientToken) => new() { Store = SecretStore.UserSecrets, Key = $"Authentication:ClientTokens:{clientToken}:Settings:ClientSecret" };
+    static SecretDestination DefaultSecret(string? clientToken) => clientToken is null
+        ? new() { Store = SecretStore.UserSecrets, Key = "Authentication:OpenId.Settings:ClientSecret" }
+        : new() { Store = SecretStore.UserSecrets, Key = $"Authentication:ClientTokens:{clientToken}:Settings:ClientSecret" };
 
     #endregion
 

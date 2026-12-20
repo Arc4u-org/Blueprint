@@ -509,10 +509,10 @@ sealed class Registrar(Options o)
         if (userScopes.Count > 0)
         {
             job.UserRole = UniqueName(m, "users");
-            await SetRoleAsync(roles, job.UserRole, "User", $"The users of {m.Solution} ({m.Environment})", userScopes, o.DefaultUserRole);
+            await SetRoleAsync(roles, job.UserRole, "User", null, $"The users of {m.Solution} ({m.Environment})", userScopes, o.DefaultUserRole);
         }
         foreach (var r in m.OAuth2.Roles)
-            _roleIds[r.Name] = await SetRoleAsync(roles, UniqueName(m, r.Name), "MachineToMachine", r.Description ?? $"The {r.Name} role of {m.Solution} ({m.Environment})", [r.Name], false);
+            _roleIds[r.Name] = await SetRoleAsync(roles, UniqueName(m, r.Name), "MachineToMachine", r.Description, $"The {r.Name} role of {m.Solution} ({m.Environment})", [r.Name], false);
 
         var result = new RegistrationResult
         {
@@ -605,8 +605,11 @@ sealed class Registrar(Options o)
     }
 
     // Finds the role by its name (unique in a tenant), creates it when missing, and links the missing permissions.
-    async Task<string> SetRoleAsync(List<JsonObject> roles, string name, string type, string description, IEnumerable<string> permissions, bool isDefault)
+    // Its description follows the manifest only when the manifest gives one; the default text is only for a role without one.
+    async Task<string> SetRoleAsync(List<JsonObject> roles, string name, string type, string? manifestDescription, string defaultDescription,
+        IEnumerable<string> permissions, bool isDefault)
     {
+        var description = manifestDescription ?? defaultDescription;
         var ids = permissions.Select(p => _scopeIds[p]).ToList();
         var role = roles.FirstOrDefault(r => string.Equals((string?)r["name"], name, StringComparison.OrdinalIgnoreCase));
         if (role is null)
@@ -624,7 +627,8 @@ sealed class Registrar(Options o)
         if (!string.Equals((string?)role["type"], type, StringComparison.Ordinal))
             throw new RegistrationException($"The role {name} is a {role["type"]} role, not {type}: Logto cannot change the type of a role. Delete it in the Logto console (Roles) and run again.");
         var roleId = (string)role["id"]!;
-        var patch = new JsonObject { ["description"] = description };
+        var patch = new JsonObject();
+        if (manifestDescription is not null || string.IsNullOrEmpty((string?)role["description"])) patch["description"] = description;
         if (isDefault) patch["isDefault"] = true;
         await PatchAsync($"/roles/{roleId}", role, patch, $"the role {name}");
 

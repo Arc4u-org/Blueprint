@@ -140,7 +140,7 @@ caching and build files. Blueprint combines it with its own code templates when 
 
    | Manifest | App registration (unique name) |
    |---|---|
-   | `OAuth2` | `<Solution> API (<Env>)` (`<solution>-<env>-api`): the audiences as identifier URIs (`api://<app id>` when the tenant refuses them), the scopes and roles, v2 tokens |
+   | `OAuth2` | `<Solution> API (<Env>)` (`<solution>-<env>-api`): the identifier URI `api://<app id>` (the default; `--identifier-uri` overrides it), the scopes and roles, the token version of `--token-version` (v2 by default; the audience is the app id for v2, the identifier URI for v1) |
    | `OpenIdConnect.<key>` | `<DisplayName> (<Env>)` (`<solution>-<env>-<key>`): the redirect URIs, its scopes pre-authorized, a client secret for a `Web` client |
    | `ClientCredentials.<key>` | `<DisplayName> (<Env>)` (`<solution>-<env>-<key>client`): a client secret, its roles granted |
 

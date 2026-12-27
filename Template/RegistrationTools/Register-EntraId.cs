@@ -20,8 +20,8 @@
 // Per manifest it creates, or updates when needed, these app registrations, found again by their unique name:
 //
 //   OAuth2                     <Solution> API (<Env>)            <solution>-<env>-api
-//                              Identifier URIs: the OAuth2.Audiences (api://<app id> when the tenant refuses them),
-//                              OAuth2.Scopes as delegated scopes, OAuth2.Roles as application roles, v2 tokens.
+//                              Identifier URI: api://<app id> (the Entra ID default; the OAuth2.Audiences are not used),
+//                              OAuth2.Scopes as delegated scopes, OAuth2.Roles as application roles, v2 tokens (--token-version).
 //   OpenIdConnect.<key>        <DisplayName> (<Env>)             <solution>-<env>-<key>
 //                              Web, SPA or mobile/desktop platform with the redirect URIs, Graph openid profile
 //                              offline_access User.Read and its scopes of the API (pre-authorized), a client secret
@@ -96,6 +96,7 @@ sealed class Options
     public bool EnableIdTokenIssuance { get; private set; }
     public bool NewSecret { get; private set; }
     public int SecretMonths { get; private set; } = 12;
+    public int TokenVersion { get; private set; } = 2;
     public string? CertificateFile { get; private set; }
     public string? CertificateName { get; private set; }
     public bool GrantAdminConsent { get; private set; }
@@ -118,13 +119,15 @@ sealed class Options
           --provider <name>             The Provider written in the result and in its file name
                                         (<Solution>.<Env>.<provider>.registration.result.json): the STS name of the
                                         company configuration. Default: EntraId.
-          --identifier-uri <format>     The identifier URI of the API, instead of the OAuth2.Audiences of the
-                                        manifest; {solution}, {environment}, {tenantId} and {appId} are replaced,
-                                        e.g. api://{appId} or https://<verified domain>/{solution}/{environment}.
-                                        Without it, an audience the tenant refuses falls back to api://{appId}.
+          --identifier-uri <format>     The identifier URI of the API, instead of the default api://{appId}; {solution},
+                                        {environment}, {tenantId} and {appId} are replaced, e.g. https://<verified
+                                        domain>/{solution}/{environment}. The OAuth2.Audiences of the manifest are not
+                                        used. If the tenant refuses it, the registration stops.
           --enable-id-token-issuance    Let the Web clients receive ID tokens from the authorize endpoint (hybrid).
           --new-secret                  Add a new client secret to the existing confidential clients.
           --secret-months <n>           The lifetime of a new secret, 1-24 months. Default: 12.
+          --token-version <1|2>         The access token version of the API. 2: the audience of the tokens is the app id
+                                        (GUID) only. 1: it is the identifier URI (api://<app id>) only. Default: 2.
           --certificate <file>          The certificate (PEM or DER, public key only) the secrets are encrypted for:
                                         the EncryptionCertificate of the environment. Required outside Development
                                         when a secret is created; in Development the secrets are Plain without it.
@@ -162,6 +165,9 @@ sealed class Options
                 case "--new-secret": o.NewSecret = true; break;
                 case "--secret-months":
                     o.SecretMonths = int.TryParse(Value(), out var m) && m is >= 1 and <= 24 ? m : throw new ArgumentException("--secret-months must be 1 to 24.");
+                    break;
+                case "--token-version":
+                    o.TokenVersion = int.TryParse(Value(), out var tv) && tv is 1 or 2 ? tv : throw new ArgumentException("--token-version must be 1 or 2.");
                     break;
                 case "--certificate": o.CertificateFile = Value(); break;
                 case "--certificate-name": o.CertificateName = Value(); break;
@@ -449,7 +455,12 @@ sealed class Registrar(Options o)
             Provider = o.Provider,
             RegisteredAt = DateTimeOffset.UtcNow,
             Authority = new RegisteredAuthority { Url = $"https://login.microsoftonline.com/{_tenantId}/v2.0" },
-            OAuth2 = new RegisteredApi { Audiences = [.. new[] { apiAppId, job.IdentifierUri }.Distinct()], ObjectId = (string?)api["id"] },
+            // The audience of the tokens follows the token version: the app id (v2) or the identifier URI (v1).
+            OAuth2 = new RegisteredApi
+            {
+                Audiences = o.TokenVersion == 2 ? new List<string> { apiAppId } : new List<string> { job.IdentifierUri },
+                ObjectId = (string?)api["id"],
+            },
         };
         var preAuthorized = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, client) in m.OpenIdConnect)
@@ -494,10 +505,15 @@ sealed class Registrar(Options o)
         job.Result = result;
     }
 
-    IEnumerable<string> DesiredIdentifierUris(RegistrationManifest m, string appId) => o.IdentifierUriFormat is null
-        ? m.OAuth2.Audiences
-        : [o.IdentifierUriFormat.Replace("{solution}", m.Solution.ToLowerInvariant()).Replace("{environment}", m.Environment.ToLowerInvariant())
-            .Replace("{tenantId}", _tenantId).Replace("{appId}", appId)];
+    // The identifier URI of the API: api://<app id>, the default of Entra ID, unless --identifier-uri gives another one.
+    // The OAuth2.Audiences of the manifest are not used for it.
+    IEnumerable<string> DesiredIdentifierUris(RegistrationManifest m, string appId)
+    {
+        if (o.IdentifierUriFormat is not null)
+            return [o.IdentifierUriFormat.Replace("{solution}", m.Solution.ToLowerInvariant()).Replace("{environment}", m.Environment.ToLowerInvariant())
+                .Replace("{tenantId}", _tenantId).Replace("{appId}", appId)];
+        return [$"api://{appId}"];
+    }
 
     // The identifier URI the scopes are named after: the wanted one when the API has it, else api://<app id>.
     string PrimaryIdentifierUri(JsonObject api, RegistrationManifest m, string appId)
@@ -513,7 +529,8 @@ sealed class Registrar(Options o)
         var api = app["api"] as JsonObject;
         var apiBody = api?.DeepClone().AsObject() ?? [];
         // v2 tokens: "aud" is the app id of the API, "iss" https://login.microsoftonline.com/<tenant>/v2.0.
-        apiBody["requestedAccessTokenVersion"] = 2;
+        // v1 tokens: "aud" is the identifier URI of the API. The audiences of the result follow the same version.
+        apiBody["requestedAccessTokenVersion"] = o.TokenVersion;
 
         // A scope or role that is there keeps its id, value and state; only its texts follow the manifest.
         var scopes = Objects(api?["oauth2PermissionScopes"]).Select(s => s.DeepClone().AsObject()).ToList();

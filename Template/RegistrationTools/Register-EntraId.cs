@@ -20,7 +20,7 @@
 // Per manifest it creates, or updates when needed, these app registrations, found again by their unique name:
 //
 //   OAuth2                     <Solution> API (<Env>)            <solution>-<env>-api
-//                              Identifier URIs: the OAuth2.Audiences (api://<app id> when the tenant refuses them),
+//                              Identifier URI: api://<app id> unless overridden with --identifier-uri,
 //                              OAuth2.Scopes as delegated scopes, OAuth2.Roles as application roles, v2 tokens.
 //   OpenIdConnect.<key>        <DisplayName> (<Env>)             <solution>-<env>-<key>
 //                              Web, SPA or mobile/desktop platform with the redirect URIs, Graph openid profile
@@ -92,7 +92,7 @@ sealed class Options
     public List<string> Environments { get; } = [];
     public string? TenantId { get; private set; }
     public string Provider { get; private set; } = "EntraId";
-    public string? IdentifierUriFormat { get; private set; }
+    public string IdentifierUriFormat { get; private set; } = "api://{appId}";
     public bool EnableIdTokenIssuance { get; private set; }
     public bool NewSecret { get; private set; }
     public int SecretMonths { get; private set; } = 12;
@@ -118,10 +118,9 @@ sealed class Options
           --provider <name>             The Provider written in the result and in its file name
                                         (<Solution>.<Env>.<provider>.registration.result.json): the STS name of the
                                         company configuration. Default: EntraId.
-          --identifier-uri <format>     The identifier URI of the API, instead of the OAuth2.Audiences of the
-                                        manifest; {solution}, {environment}, {tenantId} and {appId} are replaced,
-                                        e.g. api://{appId} or https://<verified domain>/{solution}/{environment}.
-                                        Without it, an audience the tenant refuses falls back to api://{appId}.
+          --identifier-uri <format>     API identifier URI. Default: api://{appId}. Supports {solution},
+                                        {environment}, {tenantId} and {appId}, for example
+                                        https://<verified domain>/{solution}/{environment}.
           --enable-id-token-issuance    Let the Web clients receive ID tokens from the authorize endpoint (hybrid).
           --new-secret                  Add a new client secret to the existing confidential clients.
           --secret-months <n>           The lifetime of a new secret, 1-24 months. Default: 12.
@@ -433,12 +432,11 @@ sealed class Registrar(Options o)
         // 1. The API: the audience of the gateway and of every service.
         var apiName = $"{m.Solution} API ({m.Environment})";
         var (api, _) = await SetApplicationAsync(UniqueName(m, "api"), apiName,
-            app => ApiBody(app, m, DesiredIdentifierUris(m, (string)app["appId"]!), null),
-            o.IdentifierUriFormat is null ? app => ApiBody(app, m, [$"api://{app["appId"]}"], null) : null);
+            app => ApiBody(app, m, [IdentifierUri(m, (string)app["appId"]!)], null));
         var apiAppId = (string)api["appId"]!;
         var apiSpId = await EnsureServicePrincipalAsync(apiAppId, apiName);
         job.ApiAppId = apiAppId;
-        job.IdentifierUri = PrimaryIdentifierUri(api, m, apiAppId);
+        job.IdentifierUri = IdentifierUri(m, apiAppId);
 
         // 2. The applications a user signs in to.
         var result = new RegistrationResult
@@ -494,19 +492,9 @@ sealed class Registrar(Options o)
         job.Result = result;
     }
 
-    IEnumerable<string> DesiredIdentifierUris(RegistrationManifest m, string appId) => o.IdentifierUriFormat is null
-        ? m.OAuth2.Audiences
-        : [o.IdentifierUriFormat.Replace("{solution}", m.Solution.ToLowerInvariant()).Replace("{environment}", m.Environment.ToLowerInvariant())
-            .Replace("{tenantId}", _tenantId).Replace("{appId}", appId)];
-
-    // The identifier URI the scopes are named after: the wanted one when the API has it, else api://<app id>.
-    string PrimaryIdentifierUri(JsonObject api, RegistrationManifest m, string appId)
-    {
-        var uris = Strings(api["identifierUris"]).ToList();
-        var desired = DesiredIdentifierUris(m, appId).ToList();
-        if (o.WhatIf && api["id"] is null) return desired[0];
-        return desired.FirstOrDefault(uris.Contains) ?? uris.FirstOrDefault(u => u == $"api://{appId}") ?? uris.FirstOrDefault() ?? desired[0];
-    }
+    string IdentifierUri(RegistrationManifest m, string appId) => o.IdentifierUriFormat
+        .Replace("{solution}", m.Solution.ToLowerInvariant()).Replace("{environment}", m.Environment.ToLowerInvariant())
+        .Replace("{tenantId}", _tenantId).Replace("{appId}", appId);
 
     JsonObject ApiBody(JsonObject app, RegistrationManifest m, IEnumerable<string> identifierUris, Dictionary<string, List<string>>? preAuthorized)
     {
@@ -608,8 +596,7 @@ sealed class Registrar(Options o)
     }
 
     // Finds the app by its unique name, creates it when missing, then applies the properties that differ.
-    async Task<(JsonObject App, bool Created)> SetApplicationAsync(string uniqueName, string displayName, Func<JsonObject, JsonObject> properties,
-        Func<JsonObject, JsonObject>? identifierFallback = null)
+    async Task<(JsonObject App, bool Created)> SetApplicationAsync(string uniqueName, string displayName, Func<JsonObject, JsonObject> properties)
     {
         var app = (await _graph.FilterAsync("applications", $"uniqueName eq '{uniqueName}'")).FirstOrDefault();
         var created = app is null;
@@ -676,13 +663,7 @@ sealed class Registrar(Options o)
         }
         catch (GraphException e) when (e.Message.Contains("identifierUris", StringComparison.OrdinalIgnoreCase))
         {
-            if (identifierFallback is null)
-                throw new GraphException($"{e.Message}\nThe tenant only accepts identifier URIs on a verified domain or of the form api://{{appId}} " +
-                    "or api://{tenantId}/<name>: change --identifier-uri. The apps already created are reused.");
-            Out.Warn($"The tenant refuses the identifier URI {string.Join(", ", Strings(body["identifierUris"]).Except(Strings(app["identifierUris"])))} " +
-                $"of {displayName} ({e.Message.Split('\n')[0]}). It uses api://{app["appId"]}; the result gives the audiences the tokens carry.");
-            body = identifierFallback(app);
-            body["displayName"] = displayName;
+            throw new GraphException($"{e.Message}\nCheck the API identifier URI and --identifier-uri format. The apps already created are reused.");
             app = await PatchAsync(app, body, displayName, retry: 3);
         }
         return (app, created);
@@ -857,7 +838,7 @@ sealed class Registrar(Options o)
         Out.Line($"== {m.Environment}  {(o.WhatIf ? "(would be written to " : "(")}{Rel(job, job.ResultPath)})");
         Out.Line($"  Authority                {r.Authority.Url}");
         Out.Line($"  API app id               {job.ApiAppId}");
-        Out.Line($"  API identifier URI       {job.IdentifierUri}{(o.WhatIf && Placeholder(job.ApiAppId) && o.IdentifierUriFormat is null ? "   (api://<app id> if the tenant refuses it)" : "")}");
+        Out.Line($"  API identifier URI       {job.IdentifierUri}");
         Out.Line($"  OAuth2 audiences         {string.Join(", ", r.OAuth2.Audiences)}");
         if (m.OAuth2.Scopes.Count > 0) Out.Line($"  OAuth2 scopes            {string.Join(", ", m.OAuth2.Scopes.Select(s => $"{job.IdentifierUri}/{s.Name}"))}");
         if (m.OAuth2.Roles.Count > 0) Out.Line($"  OAuth2 roles             {string.Join(", ", m.OAuth2.Roles.Select(s => s.Name))}");
@@ -962,7 +943,8 @@ sealed class Registrar(Options o)
         {
             var old = current as JsonArray ?? [];
             var labels = items.Where(i => !old.Any(x => Covers(x, i)))
-                .Select(i => (old.Any(x => x?["id"] is not null && JsonNode.DeepEquals(x["id"], i?["id"])) ? "~" : "+") + Label(i));
+                .Select(i => (i is JsonObject obj && obj["id"] is { } id
+                    && old.OfType<JsonObject>().Any(x => JsonNode.DeepEquals(x["id"], id)) ? "~" : "+") + Label(i));
             yield return $"{path}: {string.Join(", ", labels)}";
             yield break;
         }
